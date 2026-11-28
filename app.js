@@ -25,12 +25,13 @@ if (!MODELS[S.model]) S.model = 'base';
 if (!S.engine) S.engine = (S.cloud && S.cloudKey) ? 'deepgram' : 'local'; // ajustes de versiones anteriores
 if (!GROQ_MODELS[S.groqModel]) S.groqModel = 'whisper-large-v3-turbo';
 let speakers = load('tx.speakers', []);
-let lines = load('tx.log', []).filter((l) => l && l.text);
+let lines = []; // la pantalla siempre arranca limpia
+try { localStorage.removeItem('tx.log'); } catch {}
 const lineEls = new Map();
 const words = () => S.words.split(/[\n,]/).map((w) => w.trim()).filter(Boolean);
 const saveSettings = () => save('tx.settings', S);
 const saveSpeakers = () => save('tx.speakers', speakers);
-const saveLog = () => save('tx.log', lines.filter((l) => !l.pending && l.text).slice(-300).map(({ emb, ...l }) => l));
+const saveLog = () => {}; // la conversación no se guarda en el equipo (para guardarla: Ajustes → Guardar conversación)
 const speakerById = (id) => speakers.find((s) => s.id === id);
 const cands = () => speakers.filter((s) => s.centroid && s.centroid.length); // los que tienen huella de voz
 
@@ -81,13 +82,17 @@ $('btnCloseSettings').onclick = () => { $('settings').hidden = true; };
 applySettings();
 
 /* ───────────── Transcripción en pantalla ───────────── */
-let stick = true;
 const log = $('log');
-log.addEventListener('scroll', () => {
-  stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
-  $('btnBottom').hidden = stick;
-});
-$('btnBottom').onclick = () => { stick = true; log.scrollTop = log.scrollHeight; $('btnBottom').hidden = true; };
+let holdUntil = 0, holdTimer = null;
+const toBottom = () => { log.scrollTop = log.scrollHeight; $('btnBottom').hidden = true; };
+// si la persona sube a releer, se respeta unos segundos y después vuelve sola a lo último
+const hold = () => {
+  holdUntil = Date.now() + 8000; clearTimeout(holdTimer);
+  holdTimer = setTimeout(toBottom, 8100);
+};
+['wheel', 'touchstart', 'touchmove', 'pointerdown'].forEach((ev) => log.addEventListener(ev, hold, { passive: true }));
+log.addEventListener('scroll', () => { $('btnBottom').hidden = log.scrollHeight - log.scrollTop - log.clientHeight < 80; });
+$('btnBottom').onclick = () => { holdUntil = 0; clearTimeout(holdTimer); toBottom(); };
 
 function lineLabel(l) {
   if (l.pending || l.waiting) return { cls: '', who: '' };
@@ -98,6 +103,7 @@ function lineLabel(l) {
 }
 
 function renderLine(l) {
+  if (!lines.includes(l)) return; // frase borrada con "Limpiar pantalla" mientras se procesaba
   let el = lineEls.get(l.id);
   if (!el) {
     el = document.createElement('p');
@@ -123,7 +129,8 @@ function renderLine(l) {
     i.className = 'interim'; i.textContent = (l.text ? ' ' : '') + l.interim;
     el.append(i);
   }
-  if (stick) log.scrollTop = log.scrollHeight;
+  if (Date.now() > holdUntil) log.scrollTop = log.scrollHeight;
+  trimOld();
 }
 
 function removeLine(id) {
@@ -132,8 +139,13 @@ function removeLine(id) {
   lineEls.delete(id);
 }
 const rerenderAll = () => lines.forEach(renderLine);
-lines.forEach((l) => { l.pending = false; renderLine(l); });
-if (lines.length) stick = true;
+// se conservan las últimas 150 frases en pantalla para que siga fluida
+function trimOld() {
+  while (lines.length > 150) {
+    const o = lines[0]; if (o.pending) break;
+    lines.shift(); lineEls.get(o.id)?.remove(); lineEls.delete(o.id);
+  }
+}
 
 /* ───────────── Interlocutores ───────────── */
 function renderChips() {
@@ -154,6 +166,19 @@ function freeColor() {
   return 0;
 }
 
+/* Elegir el color de un interlocutor */
+const N_COLORS = 10;
+function buildSwatches(box, selected, onPick) {
+  box.replaceChildren(...Array.from({ length: N_COLORS }, (_, i) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.style.setProperty('--c', `var(--sp${i})`);
+    b.setAttribute('aria-label', 'Color ' + (i + 1)); b.setAttribute('aria-pressed', String(i === selected));
+    b.onclick = () => { onPick(i); [...box.children].forEach((x, j) => x.setAttribute('aria-pressed', String(j === i))); };
+    return b;
+  }));
+}
+let enColor = 0;
+
 /* Menú de un interlocutor */
 let menuId = null;
 function openSpkMenu(id) {
@@ -162,6 +187,10 @@ function openSpkMenu(id) {
   $('smTitle').textContent = sp.name;
   $('smTitle').style.color = `var(--sp${sp.color})`;
   $('smName').value = sp.name;
+  buildSwatches($('smColors'), sp.color, (i) => {
+    sp.color = i; saveSpeakers(); renderChips(); rerenderAll();
+    $('smTitle').style.color = `var(--sp${i})`;
+  });
   $('spkMenu').hidden = false;
 }
 function closeSpkMenu() {
@@ -594,6 +623,7 @@ function onEnrollResult(m) {
   $('enMsg').textContent = (guess ? `Entendí: “${guess}”` : 'No entendí el nombre. Escribilo abajo.')
     + (dup.index >= 0 ? `  ⚠ Esta voz se parece a la de ${cs[dup.index].name}.` : '');
   $('enName').value = guess;
+  enColor = freeColor(); buildSwatches($('enColors'), enColor, (i) => { enColor = i; });
   $('enForm').hidden = $('enSave').hidden = $('enRetry').hidden = false;
   $('enCancel').textContent = 'Cancelar';
 }
@@ -607,7 +637,7 @@ $('enSave').onclick = () => {
   let name = capitalizeName($('enName').value.trim());
   if (!name || (!enroll.emb && !cloud)) return;
   if (speakers.some((s) => s.name === name)) name += ' 2';
-  const sp = { id: uid(), name, color: freeColor(), centroid: enroll.emb ? Array.from(enroll.emb) : null, n: 1 };
+  const sp = { id: uid(), name, color: enColor, centroid: enroll.emb ? Array.from(enroll.emb) : null, n: 1 };
   speakers.push(sp);
   if (cloud && enroll.dg != null) { dgMap.set(enroll.dg, sp.id); relabelSession(enroll.dg); }
   saveSpeakers(); renderChips(); closeEnroll();
@@ -627,9 +657,23 @@ $('btnSave').onclick = () => {
   a.download = `conversacion-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.txt`;
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 };
-$('btnClear').onclick = () => {
-  if (!confirm('¿Borrar toda la conversación de la pantalla?')) return;
-  lines = []; lineEls.forEach((el) => el.remove()); lineEls.clear(); saveLog();
+/* Limpiar pantalla (con "Deshacer" por unos segundos) */
+let cleared = null, undoTimer = null;
+function clearScreen() {
+  if (!lines.length) return;
+  cleared = lines.filter((l) => !l.pending);
+  lines = []; lineEls.forEach((el) => el.remove()); lineEls.clear();
+  live = null; // si había una frase en curso desde la nube, la próxima empieza de cero
+  $('btnUndo').hidden = false; clearTimeout(undoTimer);
+  undoTimer = setTimeout(() => { $('btnUndo').hidden = true; cleared = null; }, 10000);
+  if (!$('empty')) { const e = document.createElement('p'); e.className = 'empty'; e.id = 'empty'; e.textContent = 'Pantalla limpia. Sigo escuchando.'; log.append(e); }
+}
+$('btnClearScreen').onclick = clearScreen;
+$('btnClear').onclick = () => { if (confirm('¿Limpiar la conversación de la pantalla?')) { $('settings').hidden = true; clearScreen(); } };
+$('btnUndo').onclick = () => {
+  if (!cleared) return;
+  const back = cleared; cleared = null; $('btnUndo').hidden = true; clearTimeout(undoTimer);
+  lines = back.concat(lines); lineEls.forEach((el) => el.remove()); lineEls.clear(); lines.forEach(renderLine); holdUntil = 0; toBottom();
 };
 $('btnForget').onclick = () => {
   if (!confirm('¿Borrar todas las voces guardadas?')) return;

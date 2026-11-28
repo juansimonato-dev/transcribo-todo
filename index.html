@@ -38,11 +38,15 @@
   Para sumar a alguien, tocá <b>＋ Agregar interlocutor</b> y que diga su nombre.</p>
 </main>
 <button id="btnBottom" class="bottom" hidden>↓ Ir al final</button>
+<button id="btnUndo" class="undo" hidden>↩ Deshacer limpieza</button>
 
 <footer class="bar">
   <div id="live" class="live">Micrófono apagado</div>
   <div class="meter"><i id="meter"></i></div>
-  <button id="btnMic" class="mic on">⏸ Pausar</button>
+  <div class="row2">
+    <button id="btnClearScreen" class="clear">🧹 Limpiar pantalla</button>
+    <button id="btnMic" class="mic on">⏸ Pausar</button>
+  </div>
 </footer>
 
 <!-- Alta de interlocutor -->
@@ -56,6 +60,8 @@
         <input id="enName" maxlength="24" autocomplete="off">
       </label>
       <p class="hint">Si lo escribí mal, corregilo acá.</p>
+      <p class="hint">Elegí el color de sus frases:</p>
+      <div id="enColors" class="swatches"></div>
     </div>
     <div class="row">
       <button id="enRetry" hidden>Repetir</button>
@@ -70,6 +76,8 @@
   <div class="card">
     <h2 id="smTitle"></h2>
     <label>Nombre <input id="smName" maxlength="24" autocomplete="off"></label>
+    <p class="hint">Color de sus frases:</p>
+    <div id="smColors" class="swatches"></div>
     <div class="row">
       <button id="smRetrain">Reforzar voz</button>
       <button id="smDelete" class="danger">Eliminar</button>
