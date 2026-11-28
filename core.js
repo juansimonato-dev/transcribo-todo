@@ -191,12 +191,13 @@ export function cosine(a, b) {
  * speakers: [{centroid:number[]|Float32Array, ...}]
  * Devuelve {index, score, second, confident}. index=-1 si ninguno supera el umbral.
  */
-export function matchSpeaker(emb, speakers, { threshold = 0.85, margin = 0.02 } = {}) {
+export function matchSpeaker(emb, speakers, { threshold = 0.85, margin = 0.02, prior = null } = {}) {
   let best = -1,
     bestS = -2,
     second = -2;
   speakers.forEach((sp, i) => {
-    const s = cosine(emb, sp.centroid);
+    // prior: pequeño empujón a quien venía hablando recién (útil en frases cortas, donde la huella es poco confiable)
+    const s = cosine(emb, sp.centroid) + (prior && prior.index === i ? prior.bonus : 0);
     if (s > bestS) {
       second = bestS;
       bestS = s;
@@ -206,6 +207,26 @@ export function matchSpeaker(emb, speakers, { threshold = 0.85, margin = 0.02 } 
   if (best < 0 || bestS < threshold) return { index: -1, score: bestS, second, confident: false };
   const gap = speakers.length > 1 ? bestS - second : 1;
   return { index: best, score: bestS, second, confident: bestS >= threshold + 0.03 && gap >= margin + 0.01, close: gap < margin };
+}
+
+/**
+ * Une cada "voz" que detecta la nube con una persona dada de alta, comparando huellas de voz.
+ * clusters: Map(dg -> huella promedio normalizada). Devuelve Map(dg -> {id, score}) solo para las que coinciden con claridad.
+ * Varias voces de la nube pueden corresponder a la misma persona (a veces la nube parte una voz en dos).
+ */
+export function assignClusters(clusters, speakers, { threshold = 0.75, margin = 0.02 } = {}) {
+  const out = new Map();
+  for (const [dg, emb] of clusters) {
+    let best = -1, bestS = -2, second = -2;
+    speakers.forEach((sp, i) => {
+      const s = cosine(emb, sp.centroid);
+      if (s > bestS) { second = bestS; bestS = s; best = i; } else if (s > second) second = s;
+    });
+    if (best < 0 || bestS < threshold) continue;
+    if (speakers.length > 1 && bestS - second < margin) continue;
+    out.set(dg, { id: speakers[best].id, score: bestS });
+  }
+  return out;
 }
 
 /** Promedia la nueva muestra con la huella de la persona (hasta 30 muestras de peso). */

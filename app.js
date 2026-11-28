@@ -1,6 +1,6 @@
 import {
   Segmenter, MAX_SPEAKERS, SAMPLE_RATE, resampleLinear, extractName, capitalizeName,
-  matchSpeaker, updateCentroid, cleanTranscript, applyCustomWords, formatTime,
+  matchSpeaker, assignClusters, updateCentroid, normalize, cosine, cleanTranscript, applyCustomWords, formatTime,
 } from './core.js';
 import { CloudASR } from './cloud.js';
 import { GROQ_MODELS, transcribeGroq, testGroqKey, GroqError } from './groq.js';
@@ -13,7 +13,7 @@ const MODELS = {
   base: { id: 'Xenova/whisper-base', label: 'Equilibrado (recomendado) · ~90 MB', mb: 90 },
   small: { id: 'Xenova/whisper-small', label: 'Preciso (más lento, para equipos potentes) · ~280 MB', mb: 280 },
 };
-const DEF = { fs: 34, theme: 'dark', model: 'base', th: 0.85, words: '', mic: '', gain: 6, cloud: true, cloudKey: '', engine: '', groqKey: '', groqModel: 'whisper-large-v3-turbo' };
+const DEF = { fs: 34, theme: 'dark', model: 'base', th: 0.80, words: '', mic: '', gain: 6, cloud: true, cloudKey: '', engine: '', groqKey: '', groqModel: 'whisper-large-v3-turbo' };
 
 /* ───────────── Estado y persistencia ───────────── */
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
@@ -22,6 +22,7 @@ const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString
 
 const S = { ...DEF, ...load('tx.settings', {}) };
 if (!MODELS[S.model]) S.model = 'base';
+if (!S.thv) { if (S.th === 0.85) S.th = 0.80; S.thv = 1; } // el valor 0,85 era demasiado exigente en micrófonos de tablet
 if (!S.engine) S.engine = (S.cloud && S.cloudKey) ? 'deepgram' : 'local'; // ajustes de versiones anteriores
 if (!GROQ_MODELS[S.groqModel]) S.groqModel = 'whisper-large-v3-turbo';
 let speakers = load('tx.speakers', []);
@@ -233,7 +234,7 @@ function reassign(l, spkId) {
   l.spk = spkId; l.uncertain = false;
   const sp = speakerById(spkId);
   if (l.cloud && l.dg != null && l.sess === cloudSess) { // nube: se aprende "esta voz de la nube = esta persona"
-    if (spkId === '?') dgMap.delete(l.dg); else dgMap.set(l.dg, spkId);
+    if (spkId === '?') { dgMap.delete(l.dg); dgLocked.delete(l.dg); } else { dgMap.set(l.dg, spkId); dgLocked.add(l.dg); } // lo que corrige la persona manda
     relabelSession(l.dg);
   }
   if (sp && l.emb) {
@@ -353,10 +354,13 @@ function onResult(m) {
   renderLine(l); saveLog();
 }
 
+let lastSpk = null;
 function onEmbedding(m) {
   const job = jobs.get(m.id); jobs.delete(m.id);
+  if (job?.kind === 'dgEmb') dgEmbPending--;
   updateLive();
   if (!job) return;
+  if (job.kind === 'dgEmb') return onDgEmbedding(job, m.embedding);
   if (job.kind === 'enroll') return onEnrollResult({ text: job.text, embedding: m.embedding });
   if (job.kind === 'enrollEmb') { // modo nube: la huella de voz llega aparte
     if (m.embedding && enroll.stage !== 'idle') {
@@ -374,12 +378,14 @@ function onEmbedding(m) {
     const emb = Float32Array.from(m.embedding);
     l.emb = emb;
     const cs = cands();
-    const r = cs.length ? matchSpeaker(emb, cs, { threshold: S.th }) : { index: -1 };
+    // frases cortas: la huella es poco confiable, así que se favorece a quien hablaba recién
+    const pi = lastSpk && job.dur < 1.8 && Date.now() - lastSpk.t < 4000 ? cs.findIndex((x) => x.id === lastSpk.id) : -1;
+    const r = cs.length ? matchSpeaker(emb, cs, { threshold: S.th, prior: pi >= 0 ? { index: pi, bonus: 0.04 } : null }) : { index: -1 };
     if (r.index < 0) l.spk = '?';
     else {
       const sp = cs[r.index];
-      l.spk = sp.id; l.uncertain = !!r.close;
-      if (r.confident) { updateCentroid(sp, emb); saveSpeakers(); }
+      l.spk = sp.id; l.uncertain = !!r.close; lastSpk = { id: sp.id, t: Date.now() };
+      if (r.confident && job.dur >= 1.2) { updateCentroid(sp, emb); saveSpeakers(); } // solo aprende de frases largas
     }
   }
   renderLine(l); saveLog();
@@ -390,7 +396,7 @@ let ctx = null, stream = null, node = null, seg = null, micOn = false, wake = nu
 let micWanted = true, lastSound = Date.now(), silentWarned = false, starting = false;
 
 let groqBusy = 0;
-const nBusy = () => jobs.size + groqBusy;
+const nBusy = () => jobs.size - dgEmbPending + groqBusy;
 function updateLive() {
   const el = $('live');
   let t = 'Micrófono en pausa', c = 'live';
@@ -545,7 +551,7 @@ function onSegment(audio) {
   const l = { id: uid(), t: Date.now(), spk: undefined, text: '', pending: true };
   lines.push(l); renderLine(l);
   if (groqWanted()) { groqLine(audio, l); return; }
-  sendJob(audio, { kind: 'line', lineId: l.id });
+  sendJob(audio, { kind: 'line', lineId: l.id, dur: audio.length / SAMPLE_RATE });
 }
 
 /* Groq: se transcribe cada frase en la nube; si falla o no hay internet, esa misma frase se hace en el equipo */
@@ -572,7 +578,7 @@ async function groqLine(audio, l) {
     if (!text) { removeLine(l.id); return; }
     l.text = text; l.pending = false;
     if (!speakers.length) l.spk = null;
-    else { l.waiting = true; sendEmbedOnly(keep, { kind: 'line', lineId: l.id }); }
+    else { l.waiting = true; sendEmbedOnly(keep, { kind: 'line', lineId: l.id, dur: keep.length / SAMPLE_RATE }); }
     renderLine(l); saveLog();
   } catch (e) {
     addLog(`Groq: ${e.message}${e.status ? ' (' + e.status + ')' : ''}. Esa frase la hago en el equipo.`);
@@ -582,7 +588,7 @@ async function groqLine(audio, l) {
       groqPauseFor(Math.max(30, e.retryAfter || 60) * 1000);
       if (!groqNoted) { groqNoted = true; setNotice('Se alcanzó el límite gratuito de Groq por ahora. Sigo en modo local y vuelvo solo a Groq más tarde.'); }
     } else if (++groqFails >= 2) { groqFails = 0; groqPauseFor(20000); }
-    sendJob(keep, { kind: 'line', lineId: l.id });
+    sendJob(keep, { kind: 'line', lineId: l.id, dur: keep.length / SAMPLE_RATE });
   } finally { groqBusy--; updateLive(); }
 }
 
@@ -730,6 +736,7 @@ $('model').onchange = async (e) => {
 /* ───────────── Nube (Deepgram) con respaldo local ───────────── */
 let cloud = null, connecting = false, cloudSess = 0, cloudFail = 0, reconnectTimer = null;
 let dgMap = new Map(), live = null, liveTimer = null, ring = [], cloudUntil = 0;
+let cloudRing = [], cloudRingN = 0, dgStats = new Map(), dgLocked = new Set(), dgEmbPending = 0, dgEmbT = 0;
 const cloudWanted = () => !!(S.engine === 'deepgram' && S.cloudKey && navigator.onLine);
 let groqPause = 0, groqFails = 0, groqNoted = false;
 const groqWanted = () => !!(S.engine === 'groq' && S.groqKey && navigator.onLine && Date.now() >= groqPause);
@@ -792,6 +799,7 @@ function onCloudFinal(r) {
     live.text = (live.text + ' ' + applyCustomWords(run.text, words())).trim();
     live.interim = ''; live.spk = spkForDg(live.dg);
     renderLine(live);
+    queueDgEmbedding(run);
   }
   saveLog();
   if (r.speechFinal) closeLive(); else armLive();
@@ -833,7 +841,54 @@ setInterval(() => {
 
 function cloudFeed(a) {
   // se manda todo el audio: la voz baja o lejana también cuenta, y Deepgram decide qué es voz
-  cloud?.send(a);
+  if (!cloud) return;
+  const s0 = cloud.samples;
+  cloud.send(a);
+  if (cloud.samples > s0) { // se guardan los últimos 90 s para poder sacar la huella de voz de cada frase que devuelve la nube
+    cloudRing.push({ s: s0, a: a.slice() }); cloudRingN += a.length;
+    while (cloudRingN > SAMPLE_RATE * 90) cloudRingN -= cloudRing.shift().a.length;
+  }
+}
+function cutCloudAudio(t0, t1) {
+  const s0 = Math.max(0, Math.round(t0 * SAMPLE_RATE)), s1 = Math.round(t1 * SAMPLE_RATE);
+  if (s1 <= s0 || !cloudRing.length || s0 < cloudRing[0].s) return null;
+  const out = new Float32Array(s1 - s0); let got = 0;
+  for (const c of cloudRing) {
+    const cs = c.s, ce = cs + c.a.length;
+    if (ce <= s0) continue;
+    if (cs >= s1) break;
+    const from = Math.max(s0, cs), to = Math.min(s1, ce);
+    out.set(c.a.subarray(from - cs, to - cs), from - s0); got += to - from;
+  }
+  return got >= (s1 - s0) * 0.9 ? out : null;
+}
+
+/* Quién es cada voz de la nube: se saca la huella de voz de cada frase y se compara con las personas guardadas.
+   Así se reconocen también las que se dieron de alta otro día, y después de una reconexión. */
+function queueDgEmbedding(run) {
+  if (dgEmbPending >= 3 && Date.now() - dgEmbT > 20000) dgEmbPending = 0; // por si alguna respuesta se perdió
+  if (dgEmbPending >= 3 || run.dg == null || !cands().length || !(run.end - run.start >= 1.0)) return;
+  const a = cutCloudAudio(run.start - 0.05, Math.min(run.end + 0.05, run.start + 8));
+  if (!a) return;
+  dgEmbPending++; dgEmbT = Date.now();
+  sendEmbedOnly(a, { kind: 'dgEmb', dg: run.dg, sess: cloudSess, dur: a.length / SAMPLE_RATE });
+}
+function onDgEmbedding(job, embedding) {
+  if (!embedding || job.sess !== cloudSess) return;
+  const emb = Float32Array.from(embedding), w = Math.min(job.dur, 6);
+  let st = dgStats.get(job.dg);
+  if (!st) { st = { sum: new Float32Array(emb.length) }; dgStats.set(job.dg, st); }
+  for (let i = 0; i < emb.length; i++) st.sum[i] += emb[i] * w;
+  const cl = new Map([...dgStats].map(([dg, x]) => [dg, normalize(x.sum)]));
+  const cs = cands();
+  const asg = assignClusters(cl, cs, { threshold: Math.max(0.65, S.th - 0.07) });
+  for (const [dg, a] of asg) {
+    if (dgLocked.has(dg) || dgMap.get(dg) === a.id) continue;
+    dgMap.set(dg, a.id); relabelSession(dg);
+  }
+  const mine = asg.get(job.dg);
+  const sp = mine && speakerById(mine.id);
+  if (sp && job.dur >= 1.5 && cosine(emb, sp.centroid) >= S.th + 0.03) { updateCentroid(sp, emb); saveSpeakers(); }
 }
 
 async function connectCloud() {
@@ -852,7 +907,8 @@ async function connectCloud() {
   }
   connecting = false;
   if (!c || !micOn) { c?.close(); cloudFail++; setModePill('local'); if (cloudFail === 1) setNotice('No pude conectar con la nube (¿la clave es correcta?). Sigo en modo local.'); scheduleReconnect(); return; }
-  cloud = c; cloudSess++; dgMap = new Map(); live = null; ring = []; cloudFail = 0;
+  cloud = c; cloudSess++; dgMap = new Map(); live = null; ring = [];
+  cloudRing = []; cloudRingN = 0; dgStats = new Map(); dgLocked = new Set(); dgEmbPending = 0; cloudFail = 0;
   setModePill('cloud'); setNotice('');
   speakers.length && addLog('Nube: las voces de cada persona se vuelven a asociar al hablar o tocando una frase.');
 }

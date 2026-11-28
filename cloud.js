@@ -42,8 +42,8 @@ export function groupRuns(words) {
     const t = (w.punctuated_word || w.word || '').trim();
     if (!t) continue;
     const last = runs[runs.length - 1];
-    if (last && last.dg === dg) last.text += ' ' + t;
-    else runs.push({ dg, text: t });
+    if (last && last.dg === dg) { last.text += ' ' + t; if (Number.isFinite(w.end)) last.end = w.end; }
+    else runs.push({ dg, text: t, start: Number.isFinite(w.start) ? w.start : 0, end: Number.isFinite(w.end) ? w.end : 0 });
   }
   return runs;
 }
@@ -79,6 +79,7 @@ export class CloudASR {
     this.ws = null;
     this.open = false;
     this.lastSend = 0;
+    this.samples = 0; // muestras enviadas: sirve para ubicar en el audio los tiempos que devuelve Deepgram
     this.timer = null;
     this.closedByUs = false;
     this.stats = { sent: 0, bytes: 0, msgs: 0, results: 0, texts: 0, last: '' };
@@ -131,7 +132,7 @@ export class CloudASR {
 
   send(f32) {
     if (!this.open) return;
-    try { const b = pcm16(f32); this.ws.send(b); this.stats.sent++; this.stats.bytes += b.byteLength || 0; this.lastSend = Date.now(); } catch (e) { this.stats.last = 'send: ' + e.message; }
+    try { const b = pcm16(f32); this.ws.send(b); this.samples += f32.length; this.stats.sent++; this.stats.bytes += b.byteLength || 0; this.lastSend = Date.now(); } catch (e) { this.stats.last = 'send: ' + e.message; }
   }
 
   /** Pide cerrar lo pendiente (para que lo último dicho salga ya) */
