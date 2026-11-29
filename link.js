@@ -44,7 +44,7 @@ export function loadPeerLib() {
 
 /** Lado tablet: abre una sala y recibe el audio de los celulares. */
 export class RemoteHost {
-  constructor({ code, opts = {}, onJoin, onAudio, onLeave }) { Object.assign(this, { code, opts, onJoin, onAudio, onLeave }); this.peers = new Map(); this.peer = null; }
+  constructor({ code, opts = {}, onJoin, onAudio, onLeave, onCtl }) { Object.assign(this, { code, opts, onJoin, onAudio, onLeave, onCtl }); this.peers = new Map(); this.peer = null; }
   async start() {
     const Peer = await loadPeerLib();
     await new Promise((resolve, reject) => {
@@ -58,7 +58,8 @@ export class RemoteHost {
   }
   _conn(conn) {
     conn.on('data', (d) => {
-      if (d && d.hello) { this.peers.set(conn.peer, { conn, name: String(d.name || 'Celular').slice(0, 24) }); this.onJoin?.(conn.peer, this.peers.get(conn.peer).name); }
+      if (d && d.hello) { this.peers.set(conn.peer, { conn, name: String(d.name || 'Celular').slice(0, 24) }); this.onJoin?.(conn.peer, this.peers.get(conn.peer).name, d.mode || 'open'); }
+      else if (d && (d.ptt || d.mode) && this.peers.has(conn.peer)) this.onCtl?.(conn.peer, d);
       else if (d && (d.byteLength !== undefined) && this.peers.has(conn.peer)) this.onAudio?.(conn.peer, fromInt16(d));
     });
     const bye = () => { if (this.peers.delete(conn.peer)) this.onLeave?.(conn.peer); };
@@ -69,7 +70,7 @@ export class RemoteHost {
 
 /** Lado celular: se conecta a la sala y manda su audio. */
 export class RemoteMic {
-  constructor({ code, name, opts = {}, onState }) { Object.assign(this, { code, name, opts, onState }); this.conn = null; this.peer = null; this.stopped = false; }
+  constructor({ code, name, mode = 'ptt', opts = {}, onState }) { Object.assign(this, { code, name, mode, opts, onState }); this.conn = null; this.peer = null; this.stopped = false; }
   async start() {
     const Peer = await loadPeerLib();
     this.stopped = false;
@@ -84,7 +85,7 @@ export class RemoteMic {
     this.onState?.('connecting');
     const conn = this.peer.connect(peerId(this.code), { reliable: true });
     this.conn = conn;
-    conn.on('open', () => { conn.send({ hello: true, name: this.name }); this.onState?.('open'); });
+    conn.on('open', () => { conn.send({ hello: true, name: this.name, mode: this.mode }); this.onState?.('open'); });
     conn.on('close', () => this._retry('se cortó la conexión con la tablet'));
     conn.on('error', () => this._retry('se cortó la conexión con la tablet'));
   }
@@ -95,6 +96,7 @@ export class RemoteMic {
     this.rt = setTimeout(() => { if (this.peer?.disconnected && !this.peer.destroyed) { try { this.peer.reconnect(); } catch {} } this._connect(); }, 3000);
   }
   get ready() { return !!this.conn?.open; }
+  sendCtl(o) { if (o.mode) this.mode = o.mode; if (this.conn?.open) try { this.conn.send(o); } catch {} }
   send(f32) { if (this.conn?.open && this.conn.dataChannel?.bufferedAmount < 1e6) try { this.conn.send(toInt16(f32)); } catch {} }
   stop() { this.stopped = true; clearTimeout(this.rt); try { this.conn?.close(); } catch {} try { this.peer?.destroy(); } catch {} }
 }

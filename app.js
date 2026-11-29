@@ -14,7 +14,7 @@ const MODELS = {
   base: { id: 'Xenova/whisper-base', label: 'Equilibrado (recomendado) · ~90 MB', mb: 90 },
   small: { id: 'Xenova/whisper-small', label: 'Preciso (más lento, para equipos potentes) · ~280 MB', mb: 280 },
 };
-const DEF = { fs: 34, theme: 'dark', model: 'base', th: 0.80, words: '', mic: '', gain: 6, cloud: true, cloudKey: '', engine: '', roomOn: false, groqKey: '', groqModel: 'whisper-large-v3-turbo' };
+const DEF = { fs: 34, theme: 'dark', model: 'base', th: 0.80, words: '', mic: '', gain: 6, cloud: true, cloudKey: '', engine: '', roomOn: false, groqKey: '', groqModel: 'whisper-large-v3-turbo', saveCredit: false, dgOk: false };
 
 /* ───────────── Estado y persistencia ───────────── */
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
@@ -62,7 +62,8 @@ function applySettings() {
   $('gain').value = S.gain; $('gainVal').textContent = '×' + S.gain;
   $('engine').value = S.engine; $('cloudKey').value = S.cloudKey || '';
   $('groqKey').value = S.groqKey || ''; $('groqModel').value = S.groqModel;
-  $('groqBox').hidden = S.engine !== 'groq'; $('dgBox').hidden = S.engine !== 'deepgram';
+  $('groqBox').hidden = S.engine === 'local'; $('dgBox').hidden = S.engine !== 'deepgram'; $('groqBackupHint').hidden = S.engine !== 'deepgram';
+  $('saveCredit').checked = !!S.saveCredit;
   const m = document.querySelector('meta[name=theme-color]');
   if (m) m.content = S.theme === 'light' ? '#ffffff' : '#0b0f14';
 }
@@ -75,6 +76,7 @@ $('gain').oninput = (e) => { S.gain = +e.target.value; applySettings(); saveSett
 $('words').onchange = (e) => { S.words = e.target.value; saveSettings(); };
 $('groqModel').innerHTML = Object.entries(GROQ_MODELS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
 $('engine').onchange = (e) => { S.engine = e.target.value; saveSettings(); applySettings(); cloudFail = 0; groqPause = 0; reconnectCloud(); setModePill(cloud ? 'cloud' : 'local'); };
+$('saveCredit').onchange = (e) => { S.saveCredit = e.target.checked; saveSettings(); gateReset(); };
 $('groqModel').onchange = (e) => { S.groqModel = e.target.value; saveSettings(); };
 $('groqKey').onchange = (e) => { S.groqKey = e.target.value.trim(); saveSettings(); groqPause = 0; groqFails = 0; setModePill('local'); };
 $('groqTest').onclick = async () => {
@@ -442,7 +444,7 @@ async function startRoom() {
   if (!roomCode) { roomCode = newCode(); save('tx.room', roomCode); }
   $('roomMsg').textContent = 'Abriendo la sala…';
   for (let attempt = 0; attempt < 4; attempt++) {
-    const h = new RemoteHost({ code: roomCode, opts: peerOptions(new URLSearchParams(location.search)), onJoin: remoteJoin, onAudio: remoteAudio, onLeave: remoteLeave });
+    const h = new RemoteHost({ code: roomCode, opts: peerOptions(new URLSearchParams(location.search)), onJoin: remoteJoin, onAudio: remoteAudio, onLeave: remoteLeave, onCtl: remoteCtl });
     try {
       await h.start(); room = h; S.roomOn = true; saveSettings();
       $('roomMsg').textContent = 'Sala abierta. Esperando celulares…'; renderRoom(); return;
@@ -461,27 +463,48 @@ function stopRoom() {
   setHostMic(true); $('roomMsg').textContent = 'Sala cerrada.'; renderRoom(); updateLive();
 }
 
-function remoteJoin(pid, name) {
+function remoteJoin(pid, name, mode) {
   let sp = speakers.find((s) => s.name.toLowerCase() === name.toLowerCase());
   if (!sp) {
     if (speakers.length >= MAX_SPEAKERS) { try { room.peers.get(pid)?.conn.close(); } catch {} setNotice(`Ya hay ${MAX_SPEAKERS} interlocutores: no pude agregar a ${name}.`); return; }
     sp = { id: uid(), name, color: freeColor(), remote: true };
     speakers.push(sp); saveSpeakers(); renderChips();
   }
-  remotes.set(pid, { pid, name, spkId: sp.id, seg: new Segmenter({ sampleRate: SAMPLE_RATE }), speaking: false });
+  remotes.set(pid, { pid, name, spkId: sp.id, mode: mode === 'open' ? 'open' : 'ptt', buf: [], bufN: 0, seg: new Segmenter({ sampleRate: SAMPLE_RATE }), speaking: false });
   if (remotes.size === 1) setHostMic(false); // la tablet deja de escuchar su propio micrófono para no repetir lo que dicen los celulares
   addLog(`${name} se conectó como micrófono.`);
   $('roomMsg').textContent = ''; renderRoom(); updateLive();
 }
 function remoteLeave(pid) {
-  const r = remotes.get(pid); remotes.delete(pid);
+  const r = remotes.get(pid); if (r) flushPtt(r); remotes.delete(pid);
   if (r) addLog(`${r.name} se desconectó.`);
   if (!remotes.size) setHostMic(true);
   renderRoom(); updateLive();
 }
+/* Modo "apretar para hablar": el celular manda start/end y todo lo del medio es una frase (no hace falta detectar voz) */
+function flushPtt(r) {
+  const n = r.bufN, parts = r.buf; r.buf = []; r.bufN = 0;
+  if (n < SAMPLE_RATE * 0.25) return; // un toque sin hablar
+  const a = new Float32Array(n); let o = 0;
+  for (const p of parts) { a.set(p, o); o += p.length; }
+  remoteSegment(r, a);
+}
+function remoteCtl(pid, d) {
+  const r = remotes.get(pid); if (!r) return;
+  if (d.mode) { flushPtt(r); r.mode = d.mode === 'open' ? 'open' : 'ptt'; r.speaking = false; r.seg = new Segmenter({ sampleRate: SAMPLE_RATE }); }
+  if (d.ptt === 'start') { r.buf = []; r.bufN = 0; r.speaking = true; }
+  else if (d.ptt === 'end') { r.speaking = false; flushPtt(r); }
+  updateLive();
+}
 function remoteAudio(pid, a) {
   const r = remotes.get(pid);
   if (!r || !micWanted) return;
+  if (r.mode === 'ptt') {
+    if (!r.speaking) return;
+    r.buf.push(a); r.bufN += a.length;
+    if (r.bufN > SAMPLE_RATE * 25) flushPtt(r); // frases larguísimas: se parten cada 25 s
+    return;
+  }
   const events = r.seg.push(a);
   r.rms = r.seg.lastRms; const was = r.speaking; r.speaking = r.seg.speaking;
   for (const e of events) if (e.type === 'segment') remoteSegment(r, e.audio);
@@ -503,7 +526,7 @@ async function remotePhrase(audio, l, fixed) {
     if (S.engine === 'deepgram' && S.cloudKey && navigator.onLine && Date.now() >= dgPause) {
       try { text = (await transcribePhraseWS({ key: S.cloudKey, audio, keyterms: words() })).text; dgFails = 0; }
       catch (e) { addLog(`Deepgram (celular): ${e.message}. Esa frase la hago en el equipo.`); if (++dgFails >= 2) { dgFails = 0; dgPause = Date.now() + 20000; } }
-    } else if (groqWanted()) {
+    } else if (groqWanted() || (S.engine === 'deepgram' && S.groqKey && navigator.onLine && Date.now() >= groqPause)) {
       try { text = (await transcribeGroq({ key: S.groqKey, audio, model: S.groqModel, words: words() })).text; groqFails = 0; }
       catch (e) {
         addLog(`Groq (celular): ${e.message}. Esa frase la hago en el equipo.`);
@@ -878,7 +901,7 @@ let dgMap = new Map(), live = null, liveTimer = null, ring = [], cloudUntil = 0;
 let cloudRing = [], cloudRingN = 0, dgStats = new Map(), dgLocked = new Set(), dgEmbPending = 0, dgEmbT = 0;
 const cloudWanted = () => !!(S.engine === 'deepgram' && S.cloudKey && navigator.onLine);
 let groqPause = 0, groqFails = 0, groqNoted = false;
-const groqWanted = () => !!(S.engine === 'groq' && S.groqKey && navigator.onLine && Date.now() >= groqPause);
+const groqWanted = () => !!(S.groqKey && navigator.onLine && Date.now() >= groqPause && (S.engine === 'groq' || (S.engine === 'deepgram' && !cloud))); // Groq elegido, o de respaldo si Deepgram no está disponible
 
 function setModePill(state) {
   const el = $('mode');
@@ -888,6 +911,7 @@ function setModePill(state) {
     return;
   }
   if (S.engine !== 'deepgram' || !S.cloudKey) { el.textContent = '📴 Local'; el.className = 'pill'; return; }
+  if (state !== 'cloud' && state !== 'connecting' && groqWanted()) { el.textContent = '☁ Groq (respaldo)'; el.className = 'pill warn'; return; }
   if (state === 'cloud') { el.textContent = '☁ En la nube'; el.className = 'pill ok'; }
   else if (state === 'connecting') { el.textContent = '☁ Conectando…'; el.className = 'pill warn'; }
   else { el.textContent = '📴 Local (sin nube)'; el.className = 'pill warn'; }
@@ -978,8 +1002,26 @@ setInterval(() => {
   addLog(`${new Date().toLocaleTimeString('es-AR')} mic ${db} dB (amplif. ×${curGain.toFixed(1)})${seg?.speaking ? ' (voz)' : ''}, ` + (cloud ? `nube: enviados ${st.sent} bloques, recibidos ${st.msgs} (${st.results} resultados, ${st.texts} con texto)${st.last ? ', último: ' + st.last : ''}` : 'sin nube'));
 }, 10000);
 
+/* "Ahorrar crédito": solo se manda audio mientras alguien habla (más 0,8 s antes y 1,5 s después). Si está apagado, se manda todo. */
+let gatePre = [], gatePreN = 0, gateUntil = 0, gateOpen = false;
+function gateReset() { gatePre = []; gatePreN = 0; gateUntil = 0; gateOpen = false; }
 function cloudFeed(a) {
-  // se manda todo el audio: la voz baja o lejana también cuenta, y Deepgram decide qué es voz
+  if (!cloud) return;
+  if (!S.saveCredit) { cloudSend(a); return; }
+  const now = Date.now();
+  if (seg.speaking) gateUntil = now + 1500;
+  if (now > gateUntil) {
+    gatePre.push(a.slice()); gatePreN += a.length;
+    while (gatePreN > SAMPLE_RATE * 0.8 && gatePre.length > 1) gatePreN -= gatePre.shift().length;
+    if (gateOpen) { gateOpen = false; cloud.finalize(); }
+    return;
+  }
+  gateOpen = true;
+  if (gatePre.length) { const p = gatePre; gatePre = []; gatePreN = 0; p.forEach(cloudSend); }
+  cloudSend(a);
+}
+function cloudSend(a) {
+  // la voz baja o lejana también cuenta, y Deepgram decide qué es voz
   if (!cloud) return;
   const s0 = cloud.samples;
   cloud.send(a);
@@ -1049,17 +1091,25 @@ async function connectCloud() {
     catch (e) { addLog(`Nube (${diarize ? 'con' : 'sin'} hablantes): ${e.message}`); }
   }
   connecting = false;
-  if (!c || !micOn) { c?.close(); cloudFail++; setModePill('local'); if (cloudFail === 1) setNotice('No pude conectar con la nube (¿la clave es correcta?). Sigo en modo local.'); scheduleReconnect(); return; }
+  if (!c || !micOn) { c?.close(); cloudFail++; setModePill('local'); cloudFailNotice(); scheduleReconnect(); return; }
   cloud = c; cloudSess++; dgMap = new Map(); live = null; ring = [];
-  cloudRing = []; cloudRingN = 0; dgStats = new Map(); dgLocked = new Set(); dgEmbPending = 0; cloudFail = 0;
+  cloudRing = []; cloudRingN = 0; dgStats = new Map(); dgLocked = new Set(); dgEmbPending = 0; cloudFail = 0; gateReset();
+  if (!S.dgOk) { S.dgOk = true; saveSettings(); }
   setModePill('cloud'); setNotice('');
   speakers.length && addLog('Nube: las voces de cada persona se vuelven a asociar al hablar o tocando una frase.');
 }
 
+function cloudFailNotice() {
+  const backup = S.groqKey ? ' Uso Groq mientras tanto.' : ' Sigo en modo local.';
+  if (S.dgOk && cloudFail >= 2) setNotice('Deepgram dejó de responder. Puede ser que se haya agotado el crédito: revisalo en console.deepgram.com (Billing). Tu clave funcionaba antes.' + backup);
+  else if (cloudFail === 1) setNotice(S.dgOk ? 'No pude conectar con Deepgram. Reintento solo.' + backup : 'No pude conectar con la nube (¿la clave es correcta?).' + backup);
+}
+
 function scheduleReconnect() {
   clearTimeout(reconnectTimer);
-  if (!cloudWanted() || !micOn || cloudFail > 6) return;
-  reconnectTimer = setTimeout(connectCloud, Math.min(60000, 8000 * Math.max(1, cloudFail)));
+  if (!cloudWanted() || !micOn) return;
+  // primero reintenta seguido; si sigue sin andar, cada 5 minutos (por si el usuario cargó saldo)
+  reconnectTimer = setTimeout(connectCloud, cloudFail > 6 ? 300000 : Math.min(60000, 8000 * Math.max(1, cloudFail)));
 }
 
 function onCloudClosed(why) {

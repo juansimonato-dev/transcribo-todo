@@ -76,7 +76,7 @@
 <div id="room" class="modal" hidden>
   <div class="card">
     <h2>📱 Celulares como micrófonos</h2>
-    <p class="hint">En cada celular escaneá este código QR (o abrí la dirección y escribí el código). El celular manda su audio a esta tablet y la conversación se ve solo acá.</p>
+    <p class="hint">En cada celular escaneá este código QR (o abrí la dirección y escribí el código). Para hablar, cada persona mantiene apretado el botón de su celular; la conversación se ve solo en esta tablet.</p>
     <div id="roomQr" class="qrbox"></div>
     <div id="roomCode" class="codebox"></div>
     <p id="roomUrl" class="hint" style="word-break:break-all"></p>
@@ -174,6 +174,7 @@
   <p class="hint">Si elegís Groq o Deepgram y se corta el internet, la app pasa sola al modo local y vuelve cuando regresa la conexión.</p>
 
   <div id="groqBox" hidden>
+    <p id="groqBackupHint" class="hint" hidden><b>Opcional, como respaldo:</b> si Deepgram se queda sin crédito o falla, la app usa Groq (gratis) antes de pasar al modo local. Si no cargás la clave, pasa directo a local.</p>
     <label>Clave de Groq
       <input id="groqKey" type="password" autocomplete="off" placeholder="pegá la clave acá">
     </label>
@@ -189,6 +190,7 @@
     <label>Clave de Deepgram
       <input id="cloudKey" type="password" autocomplete="off" placeholder="pegá la clave acá">
     </label>
+    <label class="check"><input type="checkbox" id="saveCredit"> Ahorrar crédito: solo manda audio mientras alguien habla (dura mucho más, pero puede perder voces muy bajitas)</label>
     <div class="row"><button id="cloudTest">Probar conexión</button></div>
     <p id="cloudMsg" class="hint"></p>
     <p class="hint">Cómo conseguirla (sin tarjeta, trae US$200 de crédito que no vence): entrá a console.deepgram.com, creá una cuenta y, en "API Keys", tocá "Create a New API Key". Pegala acá. Con el crédito inicial alcanzan cientos de horas; después cuesta alrededor de 40 a 60 centavos de dólar por hora de conversación. La clave queda guardada solo en este dispositivo.</p>

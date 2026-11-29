@@ -1,5 +1,5 @@
 // Service worker: deja la app y el motor de voz guardados para usarla sin internet.
-const CACHE = 'te-escucho-v11';
+const CACHE = 'te-escucho-v13';
 const SHELL = [
   './', 'index.html', 'style.css', 'app.js', 'core.js', 'cloud.js', 'groq.js', 'link.js', 'mic.html', 'mic.js', 'lib/qrcode.js', 'lib/peerjs.min.js', 'worker.js', 'worklet.js',
   'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'lib/transformers.min.js',

@@ -21,11 +21,17 @@
 
   <div id="mcLive" hidden>
     <p id="mcState" class="mcstate">Conectando…</p>
+    <button id="mcTalk" class="talk" type="button">🎙 Mantené presionado para hablar</button>
     <div class="meter big"><div id="mcMeter"></div></div>
-    <button id="mcMute" class="big">🔇 Silenciar</button>
+    <div id="mcModes" class="modes" role="group" aria-label="Cómo hablar">
+      <button type="button" data-mode="ptt">Mantener</button>
+      <button type="button" data-mode="tap">Tocar y tocar</button>
+      <button type="button" data-mode="open">Siempre abierto</button>
+    </div>
+    <p id="mcModeHint" class="hint"></p>
     <button id="mcExit" class="big danger">Salir</button>
     <p id="mcWarn" class="notice" hidden></p>
-    <p class="hint">Dejá esta pantalla abierta y encendida mientras hablás. Si se bloquea, se corta el micrófono. Acercá el celular a quien habla.</p>
+    <p class="hint">Dejá esta pantalla abierta y encendida. Si se bloquea, se corta el micrófono. El celular solo manda audio mientras hablás, así no se repite lo que dice otra persona cerca.</p>
   </div>
   <p id="mcErr" class="notice" hidden></p>
 </main>
