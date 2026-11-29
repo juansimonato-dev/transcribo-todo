@@ -2,7 +2,8 @@ import {
   Segmenter, MAX_SPEAKERS, SAMPLE_RATE, resampleLinear, extractName, capitalizeName,
   matchSpeaker, assignClusters, updateCentroid, normalize, cosine, cleanTranscript, applyCustomWords, formatTime,
 } from './core.js';
-import { CloudASR } from './cloud.js';
+import { CloudASR, transcribePhraseWS } from './cloud.js';
+import { RemoteHost, newCode, peerOptions } from './link.js';
 import { GROQ_MODELS, transcribeGroq, testGroqKey, GroqError } from './groq.js';
 
 window.__txLoaded = true;
@@ -13,7 +14,7 @@ const MODELS = {
   base: { id: 'Xenova/whisper-base', label: 'Equilibrado (recomendado) · ~90 MB', mb: 90 },
   small: { id: 'Xenova/whisper-small', label: 'Preciso (más lento, para equipos potentes) · ~280 MB', mb: 280 },
 };
-const DEF = { fs: 34, theme: 'dark', model: 'base', th: 0.80, words: '', mic: '', gain: 6, cloud: true, cloudKey: '', engine: '', groqKey: '', groqModel: 'whisper-large-v3-turbo' };
+const DEF = { fs: 34, theme: 'dark', model: 'base', th: 0.80, words: '', mic: '', gain: 6, cloud: true, cloudKey: '', engine: '', roomOn: false, groqKey: '', groqModel: 'whisper-large-v3-turbo' };
 
 /* ───────────── Estado y persistencia ───────────── */
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
@@ -34,6 +35,20 @@ const saveSettings = () => save('tx.settings', S);
 const saveSpeakers = () => save('tx.speakers', speakers);
 const saveLog = () => {}; // la conversación no se guarda en el equipo (para guardarla: Ajustes → Guardar conversación)
 const speakerById = (id) => speakers.find((s) => s.id === id);
+/* Promedio general de todas las voces que escuchó este equipo: se resta antes de comparar, así el "color" del micrófono no hace parecer iguales a todas */
+let gmean = (() => { const v = load('tx.gmean', null); return v ? Float32Array.from(v) : null; })(), gn = load('tx.gn', 0);
+function observeVoice(emb) {
+  if (!emb?.length) return;
+  if (!gmean || gmean.length !== emb.length) { gmean = Float32Array.from(emb); gn = 1; }
+  else { const w = Math.min(gn, 300); for (let i = 0; i < emb.length; i++) gmean[i] = (gmean[i] * w + emb[i]) / (w + 1); gn++; }
+  if (gn % 6 === 0) { save('tx.gmean', Array.from(gmean)); save('tx.gn', gn); }
+}
+function centerVec() {
+  if (gmean && gn >= 6) return gmean;
+  const cs = cands();
+  if (cs.length >= 2) { const m = new Float32Array(cs[0].centroid.length); cs.forEach((c) => c.centroid.forEach((v, i) => { m[i] += v / cs.length; })); return m; }
+  return null;
+}
 const cands = () => speakers.filter((s) => s.centroid && s.centroid.length); // los que tienen huella de voz
 
 /* ───────────── Ajustes visibles ───────────── */
@@ -152,7 +167,7 @@ function trimOld() {
 function renderChips() {
   $('chips').replaceChildren(...speakers.map((sp) => {
     const b = document.createElement('button');
-    b.className = 'chip c' + sp.color;
+    b.className = 'chip c' + sp.color + (sp.remote ? ' remote' : '');
     b.textContent = sp.name;
     b.onclick = () => openSpkMenu(sp.id);
     return b;
@@ -324,7 +339,7 @@ function onWorker(e) {
 function sendJob(audio, extra) {
   const id = ++jobSeq;
   jobs.set(id, extra);
-  const wantEmbedding = extra.kind === 'enroll' || extra.kind === 'enrollEmb' || speakers.length > 0; // sin interlocutores no hace falta la huella
+  const wantEmbedding = !extra.fixedSpk && (extra.kind === 'enroll' || extra.kind === 'enrollEmb' || speakers.length > 0); // sin interlocutores no hace falta la huella
   worker?.postMessage({ type: 'process', id, audio, wantEmbedding }, [audio.buffer]);
   updateLive();
 }
@@ -348,6 +363,7 @@ function onResult(m) {
   const text = cleanTranscript(applyCustomWords(m.text || '', words()));
   if (!text) { removeLine(l.id); jobs.delete(m.id); return; }
   l.text = text; l.pending = false;
+  if (job.fixedSpk) { l.spk = job.fixedSpk; renderLine(l); return; } // frase de un celular: ya se sabe quién es
   if (!speakers.length) l.spk = null;
   else if (m.embeddingPending) l.waiting = true; // se muestra sin color hasta que llegue la huella de voz
   else l.spk = '?';
@@ -380,7 +396,10 @@ function onEmbedding(m) {
     const cs = cands();
     // frases cortas: la huella es poco confiable, así que se favorece a quien hablaba recién
     const pi = lastSpk && job.dur < 1.8 && Date.now() - lastSpk.t < 4000 ? cs.findIndex((x) => x.id === lastSpk.id) : -1;
-    const r = cs.length ? matchSpeaker(emb, cs, { threshold: S.th, prior: pi >= 0 ? { index: pi, bonus: 0.04 } : null }) : { index: -1 };
+    const cv = centerVec();
+    const r = cs.length ? matchSpeaker(emb, cs, { threshold: S.th, margin: cv ? 0.06 : 0.02, center: cv, prior: pi >= 0 ? { index: pi, bonus: 0.04 } : null }) : { index: -1 };
+    if (cs.length) addLog(`Voz de una frase de ${job.dur?.toFixed(1)} s: mejor ${cs[r.best]?.name ?? '-'} ${r.score?.toFixed(2)}, diferencia con la 2.ª ${r.gap?.toFixed(2)} → ${r.index < 0 ? 'sin identificar (no llega a ' + S.th.toFixed(2) + ')' : cs[r.index].name + (r.close ? ' (dudoso)' : '')}`);
+    observeVoice(emb);
     if (r.index < 0) l.spk = '?';
     else {
       const sp = cs[r.index];
@@ -390,6 +409,124 @@ function onEmbedding(m) {
   }
   renderLine(l); saveLog();
 }
+
+/* ───────────── Celulares como micrófonos ───────────── */
+let room = null, roomCode = load('tx.room', ''), hostMicOn = true, dgPause = 0, dgFails = 0;
+const remotes = new Map();
+
+function setHostMic(on) {
+  hostMicOn = on;
+  if (seg) seg = new Segmenter({ sampleRate: SAMPLE_RATE }); // evita que quede "detectando voz" colgado
+  if (!on) { $('meter').style.width = '0%'; closeLive(); }
+  $('roomHostMic').checked = on; updateLive();
+}
+function roomUrl() { return new URL('mic.html', location.href).href + '?sala=' + roomCode; }
+
+function renderRoom() {
+  $('roomCode').textContent = roomCode || '—';
+  $('roomUrl').textContent = roomUrl();
+  try {
+    const qr = globalThis.qrcode(0, 'M'); qr.addData(roomUrl()); qr.make();
+    $('roomQr').innerHTML = qr.createSvgTag({ cellSize: 4, margin: 1, scalable: true });
+  } catch { $('roomQr').textContent = ''; }
+  const list = [...remotes.values()];
+  $('roomList').replaceChildren(...(list.length ? list.map((r) => { const li = document.createElement('li'); const sp = speakerById(r.spkId); li.textContent = `📱 ${r.name} — conectado`; li.style.color = `var(--sp${sp?.color ?? 0})`; return li; }) : [Object.assign(document.createElement('li'), { textContent: room ? 'Todavía no se conectó ningún celular.' : '' })]));
+  $('roomHostMic').checked = hostMicOn;
+  const b = $('btnRoom');
+  b.textContent = remotes.size ? `📱 ${remotes.size} conectado${remotes.size > 1 ? 's' : ''}` : '📱 Celulares';
+  b.className = 'pill roombtn' + (remotes.size ? ' ok' : room ? '' : '');
+}
+
+async function startRoom() {
+  if (room) return;
+  if (!roomCode) { roomCode = newCode(); save('tx.room', roomCode); }
+  $('roomMsg').textContent = 'Abriendo la sala…';
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const h = new RemoteHost({ code: roomCode, opts: peerOptions(new URLSearchParams(location.search)), onJoin: remoteJoin, onAudio: remoteAudio, onLeave: remoteLeave });
+    try {
+      await h.start(); room = h; S.roomOn = true; saveSettings();
+      $('roomMsg').textContent = 'Sala abierta. Esperando celulares…'; renderRoom(); return;
+    } catch (e) {
+      h.stop();
+      if (/en uso/.test(e.message)) { // el código anterior puede tardar unos segundos en liberarse
+        if (attempt < 1) { await new Promise((r) => setTimeout(r, 2500)); continue; }
+        roomCode = newCode(); save('tx.room', roomCode); continue;
+      }
+      $('roomMsg').textContent = '❌ ' + e.message; return;
+    }
+  }
+}
+function stopRoom() {
+  room?.stop(); room = null; remotes.clear(); S.roomOn = false; saveSettings();
+  setHostMic(true); $('roomMsg').textContent = 'Sala cerrada.'; renderRoom(); updateLive();
+}
+
+function remoteJoin(pid, name) {
+  let sp = speakers.find((s) => s.name.toLowerCase() === name.toLowerCase());
+  if (!sp) {
+    if (speakers.length >= MAX_SPEAKERS) { try { room.peers.get(pid)?.conn.close(); } catch {} setNotice(`Ya hay ${MAX_SPEAKERS} interlocutores: no pude agregar a ${name}.`); return; }
+    sp = { id: uid(), name, color: freeColor(), remote: true };
+    speakers.push(sp); saveSpeakers(); renderChips();
+  }
+  remotes.set(pid, { pid, name, spkId: sp.id, seg: new Segmenter({ sampleRate: SAMPLE_RATE }), speaking: false });
+  if (remotes.size === 1) setHostMic(false); // la tablet deja de escuchar su propio micrófono para no repetir lo que dicen los celulares
+  addLog(`${name} se conectó como micrófono.`);
+  $('roomMsg').textContent = ''; renderRoom(); updateLive();
+}
+function remoteLeave(pid) {
+  const r = remotes.get(pid); remotes.delete(pid);
+  if (r) addLog(`${r.name} se desconectó.`);
+  if (!remotes.size) setHostMic(true);
+  renderRoom(); updateLive();
+}
+function remoteAudio(pid, a) {
+  const r = remotes.get(pid);
+  if (!r || !micWanted) return;
+  const events = r.seg.push(a);
+  r.rms = r.seg.lastRms; const was = r.speaking; r.speaking = r.seg.speaking;
+  for (const e of events) if (e.type === 'segment') remoteSegment(r, e.audio);
+  if (was !== r.speaking) updateLive();
+}
+function remoteSegment(r, audio) {
+  if (enroll.stage !== 'idle') return;
+  const l = { id: uid(), t: Date.now(), spk: r.spkId, text: '', pending: true };
+  lines.push(l); renderLine(l);
+  remotePhrase(audio, l, r.spkId);
+}
+
+/* Una frase de un celular: Deepgram (si está elegido), Groq, o el equipo. Si falla, se hace en el equipo. */
+async function remotePhrase(audio, l, fixed) {
+  const keep = audio.slice();
+  groqBusy++; updateLive();
+  let text = null;
+  try {
+    if (S.engine === 'deepgram' && S.cloudKey && navigator.onLine && Date.now() >= dgPause) {
+      try { text = (await transcribePhraseWS({ key: S.cloudKey, audio, keyterms: words() })).text; dgFails = 0; }
+      catch (e) { addLog(`Deepgram (celular): ${e.message}. Esa frase la hago en el equipo.`); if (++dgFails >= 2) { dgFails = 0; dgPause = Date.now() + 20000; } }
+    } else if (groqWanted()) {
+      try { text = (await transcribeGroq({ key: S.groqKey, audio, model: S.groqModel, words: words() })).text; groqFails = 0; }
+      catch (e) {
+        addLog(`Groq (celular): ${e.message}. Esa frase la hago en el equipo.`);
+        if (e instanceof GroqError && (e.status === 401 || e.status === 403)) groqPauseFor(3600e3);
+        else if (e instanceof GroqError && e.status === 429) groqPauseFor(Math.max(30, e.retryAfter || 60) * 1000);
+        else if (++groqFails >= 2) { groqFails = 0; groqPauseFor(20000); }
+      }
+    }
+    if (text === null) { sendJob(keep, { kind: 'line', lineId: l.id, fixedSpk: fixed, dur: keep.length / SAMPLE_RATE }); return; }
+    text = cleanTranscript(applyCustomWords(text, words()));
+    if (!text) { removeLine(l.id); return; }
+    l.text = text; l.pending = false; l.spk = fixed;
+    renderLine(l); saveLog();
+  } finally { groqBusy--; updateLive(); }
+}
+
+$('btnRoom').onclick = async () => { $('room').hidden = false; renderRoom(); if (!room) { await startRoom(); renderRoom(); } };
+$('roomClose').onclick = () => { $('room').hidden = true; };
+$('roomStop').onclick = () => { if (!remotes.size || confirm('¿Cerrar la sala? Los celulares dejan de transmitir.')) stopRoom(); };
+$('roomNew').onclick = async () => { const was = !!room; room?.stop(); room = null; remotes.clear(); setHostMic(true); roomCode = newCode(); save('tx.room', roomCode); renderRoom(); if (was || true) { await startRoom(); renderRoom(); } };
+$('roomHostMic').onchange = (e) => setHostMic(e.target.checked);
+setInterval(() => { if (!$('room').hidden) renderRoom(); }, 4000);
+if (S.roomOn) setTimeout(() => { startRoom().then(renderRoom); }, 1500); // la sala queda abierta entre usos
 
 /* ───────────── Micrófono (escucha siempre; solo se pausa a pedido) ───────────── */
 let ctx = null, stream = null, node = null, seg = null, micOn = false, wake = null;
@@ -405,6 +542,9 @@ function updateLive() {
     else if (nBusy()) { t = `⏳ Transcribiendo${nBusy() > 1 ? ` (${nBusy()})` : ''}…`; c = 'live busy'; }
     else { t = '🎙 Escuchando…'; }
   } else if (nBusy()) { t = `⏳ Terminando de transcribir (${nBusy()})…`; c = 'live busy'; }
+  const rs = [...remotes.values()].find((r) => r.speaking);
+  if (rs) { t = `🗣 ${rs.name}…`; c = 'live hear'; }
+  else if (!micOn && !nBusy() && remotes.size && micWanted) { t = `🎙 Escuchando a ${remotes.size} celular${remotes.size > 1 ? 'es' : ''}`; c = 'live'; }
   el.textContent = t; el.className = c;
 }
 
@@ -511,7 +651,7 @@ function onAudio(a) {
   smoothGain = target < smoothGain ? target : Math.min(target, smoothGain * 1.04);
   const g = curGain = smoothGain;
   if (g > 1.05) for (let i = 0; i < a.length; i++) { const v = a[i] * g; a[i] = v > 0.9 ? 0.9 + 0.1 * Math.tanh((v - 0.9) * 10) : v < -0.9 ? -0.9 - 0.1 * Math.tanh((-v - 0.9) * 10) : v; }
-  const events = seg.push(a);
+  const events = hostMicOn ? seg.push(a) : [];
   const db = 20 * Math.log10(Math.max(seg.lastRms, 1e-5));
   const lvl = Math.max(0, Math.min(1, (db + 60) / 45)) * 100 + '%'; // -60 dB .. -15 dB
   $('meter').style.width = lvl; $('enMeter').style.width = lvl;
@@ -525,8 +665,7 @@ function onAudio(a) {
     silentWarned = true;
     setNotice('No me llega sonido del micrófono. Revisá que no esté silenciado, o elegí otro en Ajustes → Micrófono.');
   }
-  events.forEach(handleEvent);
-  if (cloud) cloudFeed(a);
+  if (hostMicOn) { events.forEach(handleEvent); if (cloud) cloudFeed(a); }
   updateLive();
 }
 
@@ -881,7 +1020,11 @@ function onDgEmbedding(job, embedding) {
   for (let i = 0; i < emb.length; i++) st.sum[i] += emb[i] * w;
   const cl = new Map([...dgStats].map(([dg, x]) => [dg, normalize(x.sum)]));
   const cs = cands();
-  const asg = assignClusters(cl, cs, { threshold: Math.max(0.65, S.th - 0.07) });
+  observeVoice(emb);
+  const cv = centerVec();
+  const asg = assignClusters(cl, cs, { threshold: Math.max(0.6, S.th - 0.10), margin: cv ? 0.04 : 0.02, center: cv });
+  const inf = asg.info.get(job.dg);
+  if (inf) addLog(`Voz #${job.dg} de la nube (${job.dur.toFixed(1)} s): parece ${speakerById(inf.id)?.name} ${inf.score.toFixed(2)}, diferencia con la 2.ª ${inf.gap.toFixed(2)} → ${asg.has(job.dg) ? 'asignada' : 'sin asignar'}`);
   for (const [dg, a] of asg) {
     if (dgLocked.has(dg) || dgMap.get(dg) === a.id) continue;
     dgMap.set(dg, a.id); relabelSession(dg);

@@ -156,3 +156,18 @@ input[type=checkbox] { width: 26px; height: 26px; margin: 0; }
 .row2 { display: grid; grid-template-columns: 1fr 1.4fr; gap: 8px; }
 .clear { min-height: 60px; font-size: 18px; font-weight: 700; }
 .undo { position: fixed; left: 0; right: 0; margin: 0 auto; width: max-content; bottom: 150px; z-index: 5; min-height: 48px; padding: 8px 18px; font-weight: 700; background: var(--panel); border: 2px solid var(--accent); color: var(--fg); border-radius: 999px; }
+
+/* celular como micrófono */
+.micpage { display: grid; place-items: start center; min-height: 100vh; }
+.miccard { width: min(480px, 100%); padding: 20px; display: grid; gap: 14px; }
+.miccard input { font-size: 24px; padding: 12px; width: 100%; border-radius: 12px; border: 2px solid var(--line); background: var(--panel); color: var(--fg); }
+.miccard .big { min-height: 64px; font-size: 22px; width: 100%; }
+.mcstate { font-size: 22px; font-weight: 700; } .mcstate.ok { color: var(--sp3, #3ddc84); } .mcstate.bad { color: #ff6b6b; }
+.meter.big { height: 22px; } .meter.big > div { height: 100%; background: var(--accent); width: 0; transition: width .08s; }
+.codebox { font-size: 56px; letter-spacing: 8px; font-weight: 800; text-align: center; padding: 8px; background: var(--cuBg); color: var(--cuFg); border-radius: 14px; }
+.qrbox { display: grid; place-items: center; background: #fff; border-radius: 12px; padding: 10px; width: max-content; margin: 8px auto; }
+.qrbox svg { width: 220px; height: 220px; }
+.remlist { list-style: none; padding: 0; margin: 6px 0; display: grid; gap: 6px; } .remlist li { padding: 8px 10px; border-radius: 10px; border: 2px solid var(--line); font-size: 20px; }
+
+.roombtn { cursor: pointer; color: var(--fg); min-height: 0; }
+.chip.remote::before { content: '📱 '; }

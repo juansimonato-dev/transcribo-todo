@@ -70,6 +70,35 @@ export function parseMessage(raw) {
   };
 }
 
+/**
+ * Transcribe UNA frase ya grabada abriendo una conexión corta (la API REST de Deepgram no se puede usar desde el navegador por CORS).
+ * Devuelve {text}. Rechaza si no se puede conectar o tarda demasiado.
+ */
+export function transcribePhraseWS({ key, audio, keyterms = [], language = 'es-419', WS, timeoutMs = 12000 }) {
+  return new Promise((resolve, reject) => {
+    const texts = [];
+    let ws, done = false, opened = false;
+    const finish = (err) => {
+      if (done) return; done = true; clearTimeout(to);
+      try { ws?.close(); } catch {}
+      err ? reject(err) : resolve({ text: texts.join(' ').trim() });
+    };
+    const to = setTimeout(() => finish(opened && texts.length ? null : new Error('tardó demasiado')), timeoutMs);
+    try { ws = new (WS || WebSocket)(buildUrl({ language, keyterms, diarize: false, endpointing: 300 }), ['token', key]); }
+    catch (e) { return finish(new Error(String(e?.message || e))); }
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => {
+      opened = true;
+      const step = 16000; // 1 s por mensaje
+      for (let i = 0; i < audio.length; i += step) ws.send(pcm16(audio.subarray(i, i + step)));
+      ws.send(JSON.stringify({ type: 'CloseStream' })); // Deepgram termina de procesar y cierra
+    };
+    ws.onmessage = (ev) => { const r = parseMessage(ev.data); if (r?.kind === 'final' && r.text) texts.push(r.text); else if (r?.kind === 'error') finish(new Error(r.message)); };
+    ws.onerror = () => finish(new Error(opened ? 'error de conexión' : 'no se pudo conectar (¿clave inválida o sin internet?)'));
+    ws.onclose = () => finish(opened ? null : new Error('no se pudo conectar (¿clave inválida o sin internet?)'));
+  });
+}
+
 export class CloudASR {
   /**
    * opts: { key, language, keyterms, diarize, WS, url, onInterim, onFinal, onUtteranceEnd, onClose }

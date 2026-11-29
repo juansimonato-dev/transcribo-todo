@@ -1,6 +1,6 @@
 // Lógica pura (sin DOM, sin modelos). Se usa desde la app y desde los tests de Node.
 
-export const MAX_SPEAKERS = 5;
+export const MAX_SPEAKERS = 8;
 export const SAMPLE_RATE = 16000;
 
 /* ───────────── Detección de voz (VAD) y corte en frases ───────────── */
@@ -187,44 +187,55 @@ export function cosine(a, b) {
   return s;
 }
 
+/** Coseno entre a y b después de restarles el promedio general m (quita el "color" del micrófono, que hace parecer iguales a todas las voces). */
+export function cosineCentered(a, b, m) {
+  if (!m) { let d = 0, na = 0, nb = 0; const n = Math.min(a.length, b.length); for (let i = 0; i < n; i++) { d += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; } return d / (Math.sqrt(na * nb) || 1); }
+  let d = 0, na = 0, nb = 0;
+  const n = Math.min(a.length, b.length, m.length);
+  for (let i = 0; i < n; i++) { const x = a[i] - m[i], y = b[i] - m[i]; d += x * y; na += x * x; nb += y * y; }
+  return d / (Math.sqrt(na * nb) || 1);
+}
+
 /**
  * speakers: [{centroid:number[]|Float32Array, ...}]
- * Devuelve {index, score, second, confident}. index=-1 si ninguno supera el umbral.
+ * Ordena a las personas por parecido (centrado, si se pasa center) y exige además un parecido mínimo "crudo" (threshold).
+ * Devuelve {index, best, score, second, gap, confident, close}. index=-1 si la mejor no llega al umbral.
  */
-export function matchSpeaker(emb, speakers, { threshold = 0.85, margin = 0.02, prior = null } = {}) {
-  let best = -1,
-    bestS = -2,
-    second = -2;
+export function matchSpeaker(emb, speakers, { threshold = 0.8, margin = 0.02, prior = null, center = null } = {}) {
+  let best = -1, bestS = -2, second = -2, bestRaw = -2;
   speakers.forEach((sp, i) => {
-    // prior: pequeño empujón a quien venía hablando recién (útil en frases cortas, donde la huella es poco confiable)
-    const s = cosine(emb, sp.centroid) + (prior && prior.index === i ? prior.bonus : 0);
-    if (s > bestS) {
-      second = bestS;
-      bestS = s;
-      best = i;
-    } else if (s > second) second = s;
+    const bonus = prior && prior.index === i ? prior.bonus : 0;
+    const raw = cosine(emb, sp.centroid) + bonus;
+    const sc = (center ? cosineCentered(emb, sp.centroid, center) : raw) + bonus;
+    if (sc > bestS) { second = bestS; bestS = sc; best = i; bestRaw = raw; } else if (sc > second) second = sc;
   });
-  if (best < 0 || bestS < threshold) return { index: -1, score: bestS, second, confident: false };
+  if (best < 0) return { index: -1, best: -1, score: bestRaw, second, gap: 0, confident: false, close: false };
   const gap = speakers.length > 1 ? bestS - second : 1;
-  return { index: best, score: bestS, second, confident: bestS >= threshold + 0.03 && gap >= margin + 0.01, close: gap < margin };
+  if (bestRaw < threshold) return { index: -1, best, score: bestRaw, second, gap, confident: false, close: false };
+  return { index: best, best, score: bestRaw, second, gap, confident: bestRaw >= threshold + 0.03 && gap >= margin + 0.01, close: gap < margin };
 }
 
 /**
  * Une cada "voz" que detecta la nube con una persona dada de alta, comparando huellas de voz.
  * clusters: Map(dg -> huella promedio normalizada). Devuelve Map(dg -> {id, score}) solo para las que coinciden con claridad.
  * Varias voces de la nube pueden corresponder a la misma persona (a veces la nube parte una voz en dos).
+ * El Map devuelto trae además .info (dg -> {best, score, gap}) para el diagnóstico.
  */
-export function assignClusters(clusters, speakers, { threshold = 0.75, margin = 0.02 } = {}) {
-  const out = new Map();
+export function assignClusters(clusters, speakers, { threshold = 0.75, margin = 0.02, center = null } = {}) {
+  const out = new Map(); out.info = new Map();
   for (const [dg, emb] of clusters) {
-    let best = -1, bestS = -2, second = -2;
+    let best = -1, bestS = -2, second = -2, bestRaw = -2;
     speakers.forEach((sp, i) => {
-      const s = cosine(emb, sp.centroid);
-      if (s > bestS) { second = bestS; bestS = s; best = i; } else if (s > second) second = s;
+      const raw = cosine(emb, sp.centroid);
+      const sc = center ? cosineCentered(emb, sp.centroid, center) : raw;
+      if (sc > bestS) { second = bestS; bestS = sc; best = i; bestRaw = raw; } else if (sc > second) second = sc;
     });
-    if (best < 0 || bestS < threshold) continue;
-    if (speakers.length > 1 && bestS - second < margin) continue;
-    out.set(dg, { id: speakers[best].id, score: bestS });
+    if (best < 0) continue;
+    const gap = speakers.length > 1 ? bestS - second : 1;
+    out.info.set(dg, { id: speakers[best].id, score: bestRaw, gap });
+    if (bestRaw < threshold) continue;
+    if (speakers.length > 1 && gap < margin) continue;
+    out.set(dg, { id: speakers[best].id, score: bestRaw });
   }
   return out;
 }

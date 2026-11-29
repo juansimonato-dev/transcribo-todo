@@ -16,6 +16,7 @@
     <span id="net" class="pill">…</span>
     <span id="mode" class="pill"></span>
     <span id="offlineReady" class="pill warn">Preparando…</span>
+    <button id="btnRoom" class="pill roombtn" aria-label="Celulares como micrófonos">📱 Celulares</button>
   </div>
   <button id="btnSettings" class="icon" aria-label="Ajustes">⚙</button>
 </header>
@@ -67,6 +68,25 @@
       <button id="enRetry" hidden>Repetir</button>
       <button id="enSave" class="primary" hidden>Guardar</button>
       <button id="enCancel">Cancelar</button>
+    </div>
+  </div>
+</div>
+
+<!-- Celulares como micrófonos -->
+<div id="room" class="modal" hidden>
+  <div class="card">
+    <h2>📱 Celulares como micrófonos</h2>
+    <p class="hint">En cada celular escaneá este código QR (o abrí la dirección y escribí el código). El celular manda su audio a esta tablet y la conversación se ve solo acá.</p>
+    <div id="roomQr" class="qrbox"></div>
+    <div id="roomCode" class="codebox"></div>
+    <p id="roomUrl" class="hint" style="word-break:break-all"></p>
+    <p id="roomMsg" class="hint"></p>
+    <ul id="roomList" class="remlist"></ul>
+    <label class="check"><input type="checkbox" id="roomHostMic"> Escuchar también con el micrófono de esta tablet</label>
+    <div class="row">
+      <button id="roomNew">Cambiar código</button>
+      <button id="roomStop" class="danger">Cerrar sala</button>
+      <button id="roomClose" class="primary">Listo</button>
     </div>
   </div>
 </div>
@@ -197,6 +217,7 @@
       : 'La app no pudo arrancar. Probá recargar la página o usar un navegador actualizado (Chrome, Edge o Safari).';
   }, 2500);
 </script>
+<script src="lib/qrcode.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>

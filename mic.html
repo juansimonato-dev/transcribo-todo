@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<title>Te Escucho · Micrófono</title>
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="micpage">
+<main class="miccard">
+  <h1>🎤 Ser micrófono</h1>
+  <p class="hint">Este celular manda lo que decís a la tablet de Te Escucho. La conversación se ve solo en la tablet.</p>
+
+  <div id="mcJoin">
+    <label>Tu nombre <input id="mcName" maxlength="24" autocomplete="given-name" placeholder="Por ejemplo: Ana"></label>
+    <label>Código de la sala <input id="mcCode" maxlength="8" autocapitalize="characters" autocomplete="off" placeholder="Lo ves en la tablet"></label>
+    <button id="mcGo" class="primary big">Conectar</button>
+  </div>
+
+  <div id="mcLive" hidden>
+    <p id="mcState" class="mcstate">Conectando…</p>
+    <div class="meter big"><div id="mcMeter"></div></div>
+    <button id="mcMute" class="big">🔇 Silenciar</button>
+    <button id="mcExit" class="big danger">Salir</button>
+    <p id="mcWarn" class="notice" hidden></p>
+    <p class="hint">Dejá esta pantalla abierta y encendida mientras hablás. Si se bloquea, se corta el micrófono. Acercá el celular a quien habla.</p>
+  </div>
+  <p id="mcErr" class="notice" hidden></p>
+</main>
+<script type="module" src="mic.js"></script>
+</body>
+</html>
