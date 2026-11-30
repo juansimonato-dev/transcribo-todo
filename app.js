@@ -933,19 +933,26 @@ function newLive(dg) {
   lines.push(l);
   return l;
 }
-function closeLive() {
+/* El texto provisional (interim) no se copia a la pantalla al cerrar: el definitivo siempre llega y, si se copiara antes, saldría repetido.
+   Solo si pasaron 3,5 s sin novedades se conserva (commit) y se recuerda para descartar el definitivo si aparece más tarde. */
+let ghost = { n: '', t: 0 }, lastFinalEnd = 0, lastFinalN = '';
+const normTxt = (s) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9ñ ]/g, ' ').replace(/\s+/g, ' ').trim();
+function closeLive(commit) {
   clearTimeout(liveTimer);
   if (!live) return;
-  if (live.interim) { live.text = (live.text + ' ' + live.interim).trim(); live.interim = ''; }
+  if (live.interim) {
+    if (commit === true) { live.text = (live.text + ' ' + live.interim).trim(); ghost = { n: normTxt(live.interim), t: Date.now() }; }
+    live.interim = '';
+  }
   if (live.text) renderLine(live); else removeLine(live.id);
   saveLog(); live = null;
 }
-const armLive = () => { clearTimeout(liveTimer); liveTimer = setTimeout(closeLive, 3500); };
+const armLive = () => { clearTimeout(liveTimer); liveTimer = setTimeout(() => closeLive(true), 3500); };
 
 function onCloudInterim(r) {
   if (enroll.stage !== 'idle' || !r.text) return;
   const dg = r.lastDg;
-  if (live && dg != null && live.dg != null && dg !== live.dg && live.text) closeLive();
+  // el hablante que da el texto provisional cambia seguido; el cambio real de hablante se resuelve con el texto definitivo
   if (!live) live = newLive(dg);
   live.interim = r.text; live.spk = spkForDg(live.dg ?? dg);
   renderLine(live); armLive();
@@ -955,6 +962,13 @@ function onCloudFinal(r) {
   if (enroll.stage === 'listen') { onEnrollCloud(r); return; }
   if (enroll.stage !== 'idle') return; // mientras se confirma un alta no se escribe en pantalla
   if (!r.text) { if (r.speechFinal) closeLive(); return; }
+  // descartar lo que ya se escribió: misma franja de audio, mismo texto que el definitivo anterior o que un provisional ya conservado
+  const we = r.words?.length ? r.words[r.words.length - 1].end : null;
+  const nt = normTxt(r.text);
+  if (we != null && Number.isFinite(we) && we <= lastFinalEnd + 0.001) { addLog('Nube: frase repetida descartada (misma franja de audio).'); return; }
+  if (nt && ghost.n && Date.now() - ghost.t < 12000 && (ghost.n === nt || ghost.n.includes(nt) || nt.includes(ghost.n))) { ghost = { n: '', t: 0 }; if (we != null) lastFinalEnd = we; addLog('Nube: frase repetida descartada (ya estaba en pantalla).'); return; }
+  if (we != null && Number.isFinite(we)) lastFinalEnd = we;
+  lastFinalN = nt;
   const runs = r.runs.length ? r.runs : [{ dg: null, text: r.text }];
   for (const run of runs) {
     if (live && live.dg !== run.dg) closeLive();
@@ -1093,7 +1107,7 @@ async function connectCloud() {
   connecting = false;
   if (!c || !micOn) { c?.close(); cloudFail++; setModePill('local'); cloudFailNotice(); scheduleReconnect(); return; }
   cloud = c; cloudSess++; dgMap = new Map(); live = null; ring = [];
-  cloudRing = []; cloudRingN = 0; dgStats = new Map(); dgLocked = new Set(); dgEmbPending = 0; cloudFail = 0; gateReset();
+  cloudRing = []; cloudRingN = 0; dgStats = new Map(); dgLocked = new Set(); dgEmbPending = 0; cloudFail = 0; gateReset(); lastFinalEnd = 0; lastFinalN = ''; ghost = { n: '', t: 0 };
   if (!S.dgOk) { S.dgOk = true; saveSettings(); }
   setModePill('cloud'); setNotice('');
   speakers.length && addLog('Nube: las voces de cada persona se vuelven a asociar al hablar o tocando una frase.');
