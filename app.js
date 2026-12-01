@@ -14,7 +14,7 @@ const MODELS = {
   base: { id: 'Xenova/whisper-base', label: 'Equilibrado (recomendado) · ~90 MB', mb: 90 },
   small: { id: 'Xenova/whisper-small', label: 'Preciso (más lento, para equipos potentes) · ~280 MB', mb: 280 },
 };
-const DEF = { fs: 34, theme: 'dark', model: 'base', th: 0.80, words: '', mic: '', gain: 6, cloud: true, cloudKey: '', engine: '', roomOn: false, groqKey: '', groqModel: 'whisper-large-v3-turbo', saveCredit: false, dgOk: false };
+const DEF = { fs: 34, theme: 'dark', model: 'base', th: 0.80, words: '', mic: '', gain: 6, cloud: true, cloudKey: '', engine: '', roomOn: false, groqKey: '', groqModel: 'whisper-large-v3-turbo', saveCredit: false, dgOk: false, threads: true };
 
 /* ───────────── Estado y persistencia ───────────── */
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
@@ -69,6 +69,8 @@ function applySettings() {
 }
 $('model').innerHTML = Object.entries(MODELS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('');
 $('model').value = S.model;
+$('threads').checked = !!S.threads;
+$('threads').onchange = (e) => { S.threads = e.target.checked; threadFail = false; saveSettings(); if (S.threads && !self.crossOriginIsolated) { sessionStorage.removeItem('tx.iso'); location.reload(); } else startWorker(); };
 $('fs').oninput = (e) => { S.fs = +e.target.value; applySettings(); saveSettings(); };
 $('theme').onchange = (e) => { S.theme = e.target.value; applySettings(); saveSettings(); };
 $('th').oninput = (e) => { S.th = +e.target.value; applySettings(); saveSettings(); };
@@ -287,17 +289,21 @@ function startWorker() {
   $('loadbar').hidden = false; $('loadfill').style.width = '0'; $('loadtext').textContent = 'Cargando reconocimiento de voz…';
   addLog(`${new Date().toLocaleTimeString('es-AR')} Iniciando motor (${MODELS[S.model].id})`);
   loadStage = 'transcripción';
-  worker.postMessage({ type: 'load', asrModel: MODELS[S.model].id, spkModel: SPK_MODEL, threads: false });
+  const useThreads = !!(S.threads && self.crossOriginIsolated && !threadFail);
+  worker.postMessage({ type: 'load', asrModel: MODELS[S.model].id, spkModel: SPK_MODEL, threads: useThreads });
+  curThreads = useThreads;
   clearTimeout(loadTimer);
   loadTimer = setTimeout(() => {
     if (asrReady) return;
     addLog('El motor no arrancó en 2 minutos.');
+    if (curThreads) threadFail = true;
     if (retries++ < 1) { setNotice('El motor tardó demasiado en arrancar. Reiniciándolo…'); startWorker(); }
     else setNotice('El motor de voz no arranca. Mirá Ajustes → Diagnóstico y mandame ese texto.');
   }, 120000);
   updateLive();
 }
 
+let threadFail = false, curThreads = false;
 function onWorker(e) {
   const m = e.data;
   if (m.type === 'progress') {
@@ -312,7 +318,7 @@ function onWorker(e) {
     }
   } else if (m.type === 'asr-ready') {
     asrReady = true;
-    $('speed').textContent = `Procesamiento: ${m.threads} ${m.threads === 1 ? 'núcleo' : 'núcleos'}${m.isolated ? '' : ' (modo básico)'}`;
+    $('speed').textContent = `Procesamiento: ${m.threads} ${m.threads === 1 ? 'núcleo' : 'núcleos'}`;
     loadStage = 'identificación de voces'; files = {};
     $('loadtext').textContent = 'Ya puedo transcribir. Cargando identificación de voces en segundo plano…';
     setTimeout(() => { if (asrReady && !spkReady) $('loadbar').hidden = true; }, 4000); // no molestar mientras las voces cargan de fondo
@@ -323,6 +329,7 @@ function onWorker(e) {
     if (!m.speakers) setNotice('Transcribo, pero no pude cargar el reconocimiento de voces todavía (se necesita internet la primera vez).');
     checkReady();
   } else if (m.type === 'error') {
+    if (curThreads && m.stage === 'asr' && !threadFail && !/fetch|network|internet|HTTP|404|403/i.test(m.message || '')) { threadFail = true; addLog('No pude usar varios núcleos en este navegador. Sigo con uno.'); startWorker(); return; }
     $('loadbar').hidden = true;
     setNotice(navigator.onLine
       ? (/fetch|network|load/i.test(m.message)
@@ -331,6 +338,8 @@ function onWorker(e) {
       : 'Primera vez: hace falta internet una sola vez para bajar el reconocimiento de voz. Cuando haya conexión lo hago solo; después funciona sin internet.');
   } else if (m.type === 'log') {
     addLog(m.msg);
+  } else if (m.type === 'merged') { // esa frase se junta con la anterior que espera: su renglón desaparece y el texto sale en el primero
+    const j = jobs.get(m.id); jobs.delete(m.id); if (j?.lineId) removeLine(j.lineId); updateLive();
   } else if (m.type === 'result') {
     onResult(m);
   } else if (m.type === 'embedding') {
@@ -342,7 +351,7 @@ function sendJob(audio, extra) {
   const id = ++jobSeq;
   jobs.set(id, extra);
   const wantEmbedding = !extra.fixedSpk && (extra.kind === 'enroll' || extra.kind === 'enrollEmb' || speakers.length > 0); // sin interlocutores no hace falta la huella
-  worker?.postMessage({ type: 'process', id, audio, wantEmbedding }, [audio.buffer]);
+  worker?.postMessage({ type: 'process', id, audio, wantEmbedding, mergeable: extra.kind === 'line' && !extra.fixedSpk }, [audio.buffer]);
   updateLive();
 }
 
@@ -355,7 +364,7 @@ function onResult(m) {
   $('speedLast').textContent = m.ms ? `Última frase: ${(m.ms / 1000).toFixed(1)} s` : '';
   if (m.ms > 7000 && !slowWarned) {
     slowWarned = true;
-    setNotice('Este dispositivo tarda en transcribir. Para más velocidad: Ajustes → Calidad → Liviano.');
+    setNotice('Este dispositivo tarda en transcribir. Si hay internet, Groq o Deepgram (Ajustes → Motor) son mucho más rápidos. Sin internet: Ajustes → Calidad → Liviano.');
   }
   if (m.error) { setNotice('Error al transcribir: ' + m.error); addLog('Error al transcribir: ' + m.error); }
   if (job.kind === 'enrollEmb') { if (!m.embeddingPending) jobs.delete(m.id); return; }
@@ -1177,7 +1186,16 @@ async function init() {
   renderChips(); updNet(); setModePill('local');
   try { await navigator.storage?.persist?.(); } catch {}
   if ('serviceWorker' in navigator) {
-    try { await navigator.serviceWorker.register('sw.js'); } catch (e) { setNotice('No pude activar el modo sin internet en este navegador.'); }
+    try {
+      const reg = await navigator.serviceWorker.register('sw.js');
+      // para usar varios núcleos la página tiene que cargarse a través del service worker: la primera vez (o tras una actualización) se recarga una sola vez
+      if (S.threads && !self.crossOriginIsolated && !sessionStorage.getItem('tx.iso')) {
+        if (reg.installing || reg.waiting || !navigator.serviceWorker.controller) {
+          await Promise.race([new Promise((r) => navigator.serviceWorker.addEventListener('controllerchange', r, { once: true })), new Promise((r) => setTimeout(r, 5000))]);
+        }
+        if (navigator.serviceWorker.controller) { sessionStorage.setItem('tx.iso', '1'); location.reload(); return; }
+      }
+    } catch (e) { setNotice('No pude activar el modo sin internet en este navegador.'); }
   }
   startWorker();
   checkReady();

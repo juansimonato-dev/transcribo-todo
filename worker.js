@@ -93,7 +93,8 @@ const asrQ = [];
 const embQ = [];
 let running = false;
 
-async function doAsr({ id, audio, wantEmbedding }) {
+const GAP = 16000 * 0.3; // 0,3 s de silencio entre frases juntadas
+async function doAsr({ id, audio, wantEmbedding, embAudio, also }) {
   const t0 = performance.now();
   let text = '';
   let error = null;
@@ -104,8 +105,9 @@ async function doAsr({ id, audio, wantEmbedding }) {
     error = String(e?.message || e);
   }
   // el texto sale enseguida; la huella de voz llega después
-  post({ type: 'result', id, text, ms: Math.round(performance.now() - t0), error, embeddingPending: !!(wantEmbedding && spk && !error) });
-  if (wantEmbedding && spk && !error) embQ.push({ id, audio });
+  post({ type: 'result', id, text, ms: Math.round(performance.now() - t0), error, embeddingPending: !!(wantEmbedding && spk && !error), merged: (also || []).length });
+  for (const x of also || []) post({ type: 'result', id: x, text: '', ms: 0, dropped: true });
+  if (wantEmbedding && spk && !error) embQ.push({ id, audio: embAudio || audio });
 }
 
 async function doEmbed({ id, audio }) {
@@ -133,11 +135,24 @@ self.onmessage = (e) => {
   } else if (m.type === 'process') {
     asrReady.then((ok) => {
       if (!ok || !asr) { post({ type: 'result', id: m.id, text: '', ms: 0, error: 'El motor de transcripción no está listo.' }); return; }
-      // transcripción en vivo: si hay demasiado atraso, se descarta lo más viejo
+      // Whisper tarda casi lo mismo con una frase corta que con una larga, así que si hay atraso se juntan las frases que esperan
+      // en una sola (hasta 25 s): se pone al día más rápido y no se pierde nada. La huella de voz sale de la primera.
+      const last = asrQ[asrQ.length - 1];
+      if (m.mergeable && last && last.mergeable && last.audio.length + m.audio.length + GAP <= 16000 * 25) {
+        const merged = new Float32Array(last.audio.length + GAP + m.audio.length);
+        merged.set(last.audio, 0); merged.set(m.audio, last.audio.length + GAP);
+        last.audio = merged;
+        (last.also ||= []).push(m.id);
+        post({ type: 'merged', id: m.id });
+        pump(); return;
+      }
+      // si aun así hay demasiado atraso, se descarta lo más viejo
       while (asrQ.length >= 4) {
         const d = asrQ.shift();
         post({ type: 'result', id: d.id, text: '', ms: 0, dropped: true });
+        for (const x of d.also || []) post({ type: 'result', id: x, text: '', ms: 0, dropped: true });
       }
+      m.embAudio = m.audio; // la primera frase queda para la huella
       asrQ.push(m);
       pump();
     });
