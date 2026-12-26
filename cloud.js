@@ -175,3 +175,26 @@ export class CloudASR {
     try { this.ws?.close(); } catch {}
   }
 }
+
+/** Saldo de Deepgram (API de administración). Necesita una clave con permiso de administrador y que el navegador deje la consulta (CORS). */
+export class BalanceError extends Error { constructor(kind, msg) { super(msg); this.kind = kind; } }
+export async function fetchDeepgramBalance({ key, fetchImpl } = {}) {
+  const f = fetchImpl || fetch;
+  const H = { headers: { Authorization: 'Token ' + key, Accept: 'application/json' } };
+  const get = async (url) => {
+    let r;
+    try { r = await f(url, H); } catch (e) { throw new BalanceError('cors', 'El navegador no dejó hacer la consulta'); }
+    if (r.status === 401 || r.status === 403) throw new BalanceError('perm', 'La clave no tiene permiso');
+    if (!r.ok) throw new BalanceError('http', 'Deepgram respondió ' + r.status);
+    return r.json();
+  };
+  const pr = await get('https://api.deepgram.com/v1/projects');
+  const ids = (pr.projects || []).map((p) => p.project_id).filter(Boolean);
+  if (!ids.length) throw new BalanceError('http', 'No encontré proyectos en la cuenta');
+  let amount = 0, units = '';
+  for (const id of ids) {
+    const b = await get('https://api.deepgram.com/v1/projects/' + encodeURIComponent(id) + '/balances');
+    for (const x of b.balances || []) { amount += Number(x.amount) || 0; units = units || String(x.units || ''); }
+  }
+  return { amount: Math.round(amount * 100) / 100, units: units || 'usd', projects: ids.length };
+}

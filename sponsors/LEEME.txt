@@ -1,0 +1,4 @@
+Poné acá los logos de los auspiciantes (PNG o SVG, fondo transparente o blanco, de unos 300 px de ancho).
+Después agregalos en ../sponsors.json, por ejemplo:
+  { "name": "Ferretería López", "logo": "sponsors/lopez.png", "url": "https://ejemplo.com.ar" }
+Los logos aparecen en la pantalla de inicio y en Ajustes → Sobre Teleo. Nunca aparecen mientras hay una conversación en pantalla.

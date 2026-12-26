@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="es-AR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teleo · política de privacidad</title><link rel="icon" href="icon-192.png"><link rel="stylesheet" href="sitio.css"></head>
+<body><main>
+<p><a href="index.html">← Teleo</a></p>
+<h1>Política de privacidad</h1>
+<p class="muted">Última actualización: diciembre de 2026.</p>
+
+<p>Teleo es una app gratuita. No tiene cuentas, no pide datos personales y no tiene servidores propios que guarden tus conversaciones.</p>
+
+<h2>Qué pasa con tu voz</h2>
+<ul>
+  <li><b>Modo del equipo (sin internet):</b> el audio se procesa dentro de tu dispositivo y no sale de él.</li>
+  <li><b>Modo nube (opcional):</b> si activás Deepgram o Groq con tu propia clave, el audio del micrófono se envía directamente desde tu dispositivo a ese servicio para convertirlo en texto. Teleo no pasa por ningún intermediario. El tratamiento posterior lo rige la política de privacidad de ese proveedor (<a href="https://deepgram.com/privacy" target="_blank" rel="noopener">Deepgram</a>, <a href="https://groq.com/privacy-policy" target="_blank" rel="noopener">Groq</a>).</li>
+  <li><b>Celulares como micrófono:</b> el audio viaja del celular a la tablet en una conexión directa (WebRTC). Para que los dispositivos se encuentren se usa un servicio público de señalización (PeerJS) que ve el código de la sala y direcciones de red, pero no el audio ni el texto.</li>
+</ul>
+
+<h2>Qué se guarda en tu dispositivo</h2>
+<ul>
+  <li>Tus ajustes, las claves de Deepgram o Groq que cargues, los nombres y colores de los interlocutores y sus huellas de voz (números que sirven para reconocer quién habla; difícilmente sirven para reconstruir tu voz).</li>
+  <li>Las conversaciones <b>no se guardan</b>: al cerrar la app, la pantalla queda limpia.</li>
+  <li>Podés borrar todo desde los ajustes del navegador o desinstalando la app.</li>
+</ul>
+
+<h2>Lo que Teleo no hace</h2>
+<ul><li>No vende ni comparte datos, no tiene publicidad de terceros ni analítica, y no rastrea a las personas.</li>
+<li>Los logos de auspiciantes son imágenes estáticas: no cargan código externo.</li></ul>
+
+<h2>Personas menores</h2>
+<p>Quien use la app siendo menor de edad debe hacerlo con un adulto responsable, que es quien crea las cuentas en los servicios de nube.</p>
+
+<h2>Contacto</h2>
+<p>Consultas sobre privacidad: <a id="mail" href="#">escribinos</a>.</p>
+<script>fetch('../sponsors.json').then(r=>r.json()).then(d=>{ if(d.contact){const m=document.getElementById('mail'); m.href='mailto:'+d.contact; m.textContent=d.contact;} }).catch(()=>{});</script>
+</main></body></html>

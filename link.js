@@ -4,7 +4,7 @@
 const ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // sin 0/O/1/I para que se pueda dictar
 export const newCode = (len = 5, rnd = Math.random) => Array.from({ length: len }, () => ALPHABET[Math.floor(rnd() * ALPHABET.length)]).join('');
 export const normCode = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/[01OI]/g, '').slice(0, 8);
-export const peerId = (code) => 'te-escucho-' + normCode(code);
+export const peerId = (code) => 'teleo-' + normCode(code);
 
 /** Opciones del servidor de señalización. Por defecto, el público de PeerJS. Para pruebas: ?peerhost=…&peerport=…&peerpath=…&peersecure=1 */
 export function peerOptions(params) {

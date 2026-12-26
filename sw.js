@@ -1,7 +1,7 @@
 // Service worker: deja la app y el motor de voz guardados para usarla sin internet.
-const CACHE = 'te-escucho-v16';
+const CACHE = 'teleo-v20';
 const SHELL = [
-  './', 'index.html', 'style.css', 'app.js', 'core.js', 'cloud.js', 'groq.js', 'link.js', 'mic.html', 'mic.js', 'lib/qrcode.js', 'lib/peerjs.min.js', 'worker.js', 'worklet.js',
+  './', 'index.html', 'style.css', 'app.js', 'core.js', 'cloud.js', 'groq.js', 'link.js', 'mic.html', 'mic.js', 'manifest-mic.webmanifest', 'sponsors.json', 'mic-192.png', 'mic-512.png', 'lib/qrcode.js', 'lib/peerjs.min.js', 'worker.js', 'worklet.js',
   'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'lib/transformers.min.js',
 ];
 
@@ -12,7 +12,7 @@ self.addEventListener('install', (e) => {
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys()
-      .then((ks) => Promise.all(ks.filter((k) => k.startsWith('te-escucho-') && k !== CACHE).map((k) => caches.delete(k))))
+      .then((ks) => Promise.all(ks.filter((k) => (k.startsWith('te-escucho-') || k.startsWith('teleo-')) && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });

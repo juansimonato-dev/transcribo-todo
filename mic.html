@@ -4,19 +4,27 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0f14">
-<title>Te Escucho · Micrófono</title>
-<link rel="icon" href="icon-192.png">
+<title>Teleo · Micrófono</title>
+<link rel="manifest" href="manifest-mic.webmanifest">
+<link rel="icon" href="mic-192.png">
+<link rel="apple-touch-icon" href="mic-192.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body class="micpage">
 <main class="miccard">
   <h1>🎤 Ser micrófono</h1>
-  <p class="hint">Este celular manda lo que decís a la tablet de Te Escucho. La conversación se ve solo en la tablet.</p>
+  <p class="hint">Este celular manda lo que decís a la tablet de Teleo. La conversación se ve solo en la tablet.</p>
 
+  <button id="mcInstall" class="big" hidden>📲 Instalar en este celular</button>
+  <p id="mcIosHint" class="hint" hidden>Para instalarla en el iPhone: tocá Compartir (el cuadradito con la flecha) y elegí “Agregar a inicio”.</p>
   <div id="mcJoin">
     <label>Tu nombre <input id="mcName" maxlength="24" autocomplete="given-name" placeholder="Por ejemplo: Ana"></label>
     <label>Código de la sala <input id="mcCode" maxlength="8" autocapitalize="characters" autocomplete="off" placeholder="Lo ves en la tablet"></label>
+    <button id="mcScan" class="big" type="button" hidden>📷 Escanear el QR de la tablet</button>
+    <video id="mcVideo" playsinline muted hidden></video>
+    <button id="mcScanStop" class="big" type="button" hidden>Cancelar escaneo</button>
     <button id="mcGo" class="primary big">Conectar</button>
+    <p class="hint">Tu nombre y la última sala quedan guardados: la próxima vez solo tocás Conectar.</p>
   </div>
 
   <div id="mcLive" hidden>

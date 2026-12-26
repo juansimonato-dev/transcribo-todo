@@ -96,3 +96,34 @@ setInterval(async () => {
   if (ctx && ctx.state !== 'running') { try { await ctx.resume(); } catch {} }
 }, 2000);
 document.addEventListener('visibilitychange', async () => { if (document.visibilityState === 'visible' && rm) { try { wake = await navigator.wakeLock?.request('screen'); } catch {} } });
+
+/* ───── Instalar como app, escanear el QR y recordar la configuración ───── */
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+let deferred = null;
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferred = e; if (!standalone) $('mcInstall').hidden = false; });
+$('mcInstall').onclick = async () => { try { deferred?.prompt(); await deferred?.userChoice; } catch {} deferred = null; $('mcInstall').hidden = true; };
+addEventListener('appinstalled', () => { $('mcInstall').hidden = true; });
+if (/iphone|ipad|ipod/i.test(navigator.userAgent) && !standalone) $('mcIosHint').hidden = false;
+
+let scanStream = null, scanOn = false;
+function stopScan() { scanOn = false; scanStream?.getTracks().forEach((t) => t.stop()); scanStream = null; $('mcVideo').hidden = true; $('mcScanStop').hidden = true; $('mcScan').hidden = false; }
+function codeFromText(t) { try { return normCode(new URL(t).searchParams.get('sala') || ''); } catch { return normCode(t); } }
+if ('BarcodeDetector' in globalThis) {
+  $('mcScan').hidden = false;
+  $('mcScan').onclick = async () => {
+    err('');
+    try {
+      const det = new BarcodeDetector({ formats: ['qr_code'] });
+      scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      const v = $('mcVideo'); v.srcObject = scanStream; await v.play(); v.hidden = false; $('mcScanStop').hidden = false; $('mcScan').hidden = true; scanOn = true;
+      while (scanOn) {
+        const found = await det.detect(v).catch(() => []);
+        const c = found.map((f) => codeFromText(f.rawValue)).find((x) => x.length >= 4);
+        if (c) { $('mcCode').value = c; stopScan(); return; }
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    } catch { stopScan(); err('No pude abrir la cámara para escanear. Escribí el código a mano.'); }
+  };
+  $('mcScanStop').onclick = stopScan;
+}

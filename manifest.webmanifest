@@ -1,6 +1,7 @@
 {
-  "name": "Te Escucho",
-  "short_name": "Te Escucho",
+  "id": "./index.html",
+  "name": "Teleo",
+  "short_name": "Teleo",
   "description": "Transcripción en vivo en español rioplatense, con identificación de interlocutores. Funciona sin internet.",
   "lang": "es-AR",
   "start_url": "./index.html",

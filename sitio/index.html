@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teleo · transcripción en vivo para personas con hipoacusia</title>
+<meta name="description" content="Teleo escribe en pantalla lo que dicen los demás, en español rioplatense. Gratis para quien la necesita.">
+<link rel="icon" href="icon-192.png"><link rel="stylesheet" href="sitio.css">
+</head>
+<body><main>
+  <div class="hero"><img src="icon-192.png" alt=""><div><h1>Teleo</h1><div class="lead">Ver lo que te dicen, en el momento.</div></div></div>
+
+  <p>Teleo transcribe en vivo lo que dicen las personas a tu alrededor y lo muestra en letras grandes. Está pensada para personas con hipoacusia y sus familias, en español rioplatense. Nació para que un hijo con hipoacusia severa pueda seguir la charla de la mesa familiar.</p>
+  <p><b>Es gratis, sin registro, sin publicidad molesta y sin límites.</b> Para siempre para quien la necesita.</p>
+
+  <p><a class="btn" href="../index.html">Abrir Teleo</a> <a class="btn alt" href="#instalar">Cómo instalarla</a></p>
+
+  <h2>Qué hace</h2>
+  <div class="card"><h3>Escribe lo que se dice</h3>Letras grandes, claras, con las últimas frases siempre a la vista.</div>
+  <div class="card"><h3>Distingue quién habla</h3>Cada persona tiene su nombre y su color. Los celulares de la familia pueden sumarse como micrófonos: se ve todo en la tablet.</div>
+  <div class="card"><h3>Funciona sin internet</h3>Con internet es mucho más precisa; sin conexión sigue funcionando con el motor del propio equipo.</div>
+  <div class="card"><h3>Privada</h3>No hay cuentas. Tus conversaciones no se guardan en ningún servidor de Teleo. <a href="privacidad.html">Leé la política de privacidad</a>.</div>
+
+  <h2 id="instalar">Cómo instalarla</h2>
+  <h3>En la tablet o el celular de la persona que la usa</h3>
+  <ol>
+    <li>Abrí <a href="../index.html">Teleo</a> en Chrome o Edge.</li>
+    <li>Tocá el menú ⋮ y elegí <b>Instalar app</b> (o <b>Agregar a la pantalla de inicio</b>).</li>
+    <li>Abrila y permití el micrófono.</li>
+    <li>Para mayor precisión, activá un motor en la nube en Ajustes: <a href="ayuda.html">guía paso a paso</a> (gratis, sin tarjeta).</li>
+  </ol>
+  <h3>En los celulares de la familia (micrófonos)</h3>
+  <ol>
+    <li>En la tablet tocá <b>📱 Celulares</b>: aparece un QR.</li>
+    <li>Con el celular, escaneá el QR. Se abre la página del micrófono.</li>
+    <li>Tocá <b>📲 Instalar en este celular</b>. La próxima vez ya recuerda tu nombre y la sala.</li>
+  </ol>
+
+  <h2>Ayudá a que Teleo siga siendo gratis</h2>
+  <div class="card" id="donateBox" hidden>
+    <p id="donateText"></p>
+    <a class="btn" id="donateBtn" target="_blank" rel="noopener">💙 Hacer una donación</a>
+  </div>
+  <p id="donateNone" class="muted">Pronto vas a poder colaborar desde acá.</p>
+  <p>¿Tenés un negocio, una institución o una fundación y querés sumarte como auspiciante? Tu logo aparece en la app y en este sitio, nunca mientras alguien está leyendo una conversación. Escribinos: <a id="mail" href="#">contacto</a>.</p>
+  <div id="sponsorsBox" hidden><h3 id="thanks">Con el apoyo de</h3><div class="sponsors" id="sponsors"></div></div>
+
+  <footer>Teleo es un proyecto familiar sin fines de lucro. Los servicios de transcripción en la nube (Deepgram, Groq) son de terceros y se usan con la cuenta gratuita de cada persona.</footer>
+</main>
+<script>
+(async () => {
+  try {
+    const d = await (await fetch('../sponsors.json', { cache: 'no-cache' })).json();
+    if (d.contact) { const m = document.getElementById('mail'); m.href = 'mailto:' + d.contact; m.textContent = d.contact; }
+    if (d.donate && /^https?:\/\//.test(d.donate.url || '')) {
+      document.getElementById('donateBox').hidden = false; document.getElementById('donateNone').hidden = true;
+      document.getElementById('donateText').textContent = d.donate.text || ''; document.getElementById('donateBtn').href = d.donate.url;
+    }
+    const list = (d.sponsors || []).filter((s) => s.logo);
+    if (list.length) {
+      document.getElementById('sponsorsBox').hidden = false; document.getElementById('thanks').textContent = d.thanks || 'Con el apoyo de';
+      const box = document.getElementById('sponsors');
+      for (const s of list) {
+        const img = Object.assign(document.createElement('img'), { src: '../' + s.logo, alt: s.name || '' });
+        if (/^https?:\/\//.test(s.url || '')) { const a = Object.assign(document.createElement('a'), { href: s.url, target: '_blank', rel: 'noopener sponsored' }); a.append(img); box.append(a); } else box.append(img);
+      }
+    }
+  } catch {}
+})();
+</script>
+</body></html>

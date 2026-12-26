@@ -99,6 +99,12 @@ label { display: block; margin: 14px 0 4px; font-weight: 600; }
 
 .log { flex: 1; overflow-y: auto; padding: 8px 14px 120px; font-size: var(--fs); line-height: 1.25; scroll-behavior: smooth; }
 .empty { color: var(--muted); font-size: 20px; }
+.sponsorstrip { display: block; margin-top: 26px; font-size: 14px; }
+.sponsors { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 8px 0 14px; }
+.sponsors a, .sponsorstrip a { display: inline-flex; }
+.sponsors img, .sponsorstrip img { max-height: 44px; max-width: 150px; background: #fff; border-radius: 8px; padding: 5px 8px; object-fit: contain; }
+.sponsorstrip .st { display: block; margin-bottom: 8px; }
+.btnlink { display: inline-block; padding: 12px 18px; border-radius: 12px; background: var(--accent); color: #04121f; font-weight: 700; text-decoration: none; margin: 4px 0 12px; }
 .line { margin: 0 0 .55em; color: var(--c, var(--fg)); overflow-wrap: anywhere; cursor: pointer; }
 .line .who { font-weight: 800; margin-right: .3em; }
 .line.cu { --c: var(--cuFg); background: var(--cuBg); border-radius: 10px; padding: 2px 10px; }
@@ -163,6 +169,7 @@ input[type=checkbox] { width: 26px; height: 26px; margin: 0; }
 .miccard input { font-size: 24px; padding: 12px; width: 100%; border-radius: 12px; border: 2px solid var(--line); background: var(--panel); color: var(--fg); }
 .miccard .big { min-height: 64px; font-size: 22px; width: 100%; }
 .mcstate { font-size: 22px; font-weight: 700; } .mcstate.ok { color: var(--sp3, #3ddc84); } .mcstate.bad { color: #ff6b6b; }
+.nearbar { position: relative; overflow: visible !important; } .nearbar > div { border-radius: 11px; } .nearbar > span { position: absolute; top: -4px; bottom: -4px; width: 3px; background: #fff; border-radius: 2px; box-shadow: 0 0 2px #000; }
 .meter.big { height: 22px; } .meter.big > div { height: 100%; background: var(--accent); width: 0; transition: width .08s; }
 .codebox { font-size: 56px; letter-spacing: 8px; font-weight: 800; text-align: center; padding: 8px; background: var(--cuBg); color: var(--cuFg); border-radius: 14px; }
 .qrbox { display: grid; place-items: center; background: #fff; border-radius: 12px; padding: 10px; width: max-content; margin: 8px auto; }
@@ -177,3 +184,5 @@ input[type=checkbox] { width: 26px; height: 26px; margin: 0; }
 .talk.open { min-height: 90px; font-size: 20px; border-style: dashed; }
 .modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; } .modes button { min-height: 52px; font-size: 15px; padding: 6px; }
 .modes button[aria-pressed='true'] { border-color: var(--accent); background: var(--accent); color: #04121f; font-weight: 700; }
+#mcVideo { width: 100%; max-height: 50vh; border-radius: 12px; background: #000; margin: 8px 0; object-fit: cover; }
+.drawer a:not(.btnlink) { color: var(--accent); }

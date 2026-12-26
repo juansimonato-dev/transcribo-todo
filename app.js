@@ -1,8 +1,8 @@
 import {
   Segmenter, MAX_SPEAKERS, SAMPLE_RATE, resampleLinear, extractName, capitalizeName,
-  matchSpeaker, assignClusters, updateCentroid, normalize, cosine, cleanTranscript, applyCustomWords, formatTime,
+  matchSpeaker, assignClusters, updateCentroid, normalize, cosine, cleanTranscript, applyCustomWords, formatTime, VoiceGate,
 } from './core.js';
-import { CloudASR, transcribePhraseWS } from './cloud.js';
+import { CloudASR, transcribePhraseWS, fetchDeepgramBalance } from './cloud.js';
 import { RemoteHost, newCode, peerOptions } from './link.js';
 import { GROQ_MODELS, transcribeGroq, testGroqKey, GroqError } from './groq.js';
 
@@ -14,7 +14,7 @@ const MODELS = {
   base: { id: 'Xenova/whisper-base', label: 'Equilibrado (recomendado) · ~90 MB', mb: 90 },
   small: { id: 'Xenova/whisper-small', label: 'Preciso (más lento, para equipos potentes) · ~280 MB', mb: 280 },
 };
-const DEF = { fs: 34, theme: 'dark', model: 'base', th: 0.80, words: '', mic: '', gain: 6, cloud: true, cloudKey: '', engine: '', roomOn: false, groqKey: '', groqModel: 'whisper-large-v3-turbo', saveCredit: false, dgOk: false, threads: true };
+const DEF = { fs: 34, theme: 'dark', model: 'base', th: 0.80, words: '', mic: '', gain: 6, cloud: true, cloudKey: '', engine: '', roomOn: false, groqKey: '', groqModel: 'whisper-large-v3-turbo', saveCredit: false, dgOk: false, threads: true, hostMode: 'near', nearSens: 17, dgSec: 0, dgBal: null, skipVoice: false, skipSec: 0 };
 
 /* ───────────── Estado y persistencia ───────────── */
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
@@ -63,7 +63,7 @@ function applySettings() {
   $('engine').value = S.engine; $('cloudKey').value = S.cloudKey || '';
   $('groqKey').value = S.groqKey || ''; $('groqModel').value = S.groqModel;
   $('groqBox').hidden = S.engine === 'local'; $('dgBox').hidden = S.engine !== 'deepgram'; $('groqBackupHint').hidden = S.engine !== 'deepgram';
-  $('saveCredit').checked = !!S.saveCredit;
+  $('saveCredit').checked = !!S.saveCredit; $('skipVoice').checked = !!S.skipVoice;
   const m = document.querySelector('meta[name=theme-color]');
   if (m) m.content = S.theme === 'light' ? '#ffffff' : '#0b0f14';
 }
@@ -97,7 +97,46 @@ $('cloudTest').onclick = async () => {
   try { await c.connect(); c.close(); $('cloudMsg').textContent = '✅ Conectó bien con la nube.'; }
   catch (e) { $('cloudMsg').textContent = '❌ No pude conectar: ' + e.message + '. Revisá la clave y la conexión a internet.'; }
 };
-$('btnSettings').onclick = () => { $('settings').hidden = false; checkReady(); };
+/* ───── Saldo de Deepgram: consulta real si se puede, y si no una estimación según las horas enviadas ───── */
+const DG_USD_HOUR = 0.55;
+let dgAcc = 0, balNoticed = false, consulted = false;
+const dgSecNow = () => (S.dgSec || 0) + dgAcc;
+function dgRemaining() {
+  const b = S.dgBal; if (!b || !(b.amount >= 0)) return null;
+  return Math.max(0, b.amount - (dgSecNow() - b.sec) / 3600 * DG_USD_HOUR);
+}
+const usd = (n) => 'US$' + n.toFixed(2).replace('.', ',');
+function balanceShort() { const r = dgRemaining(); return r == null ? '' : (S.dgBal.real && (dgSecNow() - S.dgBal.sec) < 60 ? '' : '~') + usd(r); }
+function renderBalance() {
+  const r = dgRemaining(), b = S.dgBal, h = dgSecNow() / 3600;
+  if (!$('dgBal')) return;
+  $('dgBal').textContent = r == null ? 'Todavía no hay datos de saldo.' :
+    `Saldo ${b.real ? 'consultado' : 'cargado'}${b.t ? ' el ' + new Date(b.t).toLocaleDateString('es-AR') : ''}: ${usd(b.amount)}. Estimado ahora: ${usd(r)} (según lo que se usó desde entonces). Horas enviadas a Deepgram con esta app: ${h.toFixed(1).replace('.', ',')}.`;
+  if (document.activeElement !== $('dgBalIn')) $('dgBalIn').value = b?.amount ?? '';
+}
+function checkLowBalance() {
+  const r = dgRemaining(); if (r == null || balNoticed || r > 15) return;
+  balNoticed = true; setNotice(`Queda poco crédito de Deepgram (alrededor de ${usd(r)}). Cuando se agote, Teleo sigue con Groq o en modo local.`);
+}
+setInterval(() => { S.dgSec = dgSecNow(); dgAcc = 0; saveSettings(); renderBalance(); checkLowBalance(); if (cloud) setModePill('cloud'); }, 30000);
+async function consultBalance(manual) {
+  if (!S.cloudKey) { if (manual) $('dgBalMsg').textContent = 'Pegá primero la clave de Deepgram.'; return; }
+  if (manual) $('dgBalMsg').textContent = 'Consultando…';
+  try {
+    const r = await fetchDeepgramBalance({ key: S.cloudKey });
+    if (r.units && !/usd/i.test(r.units)) throw Object.assign(new Error('unidad'), { kind: 'http' });
+    S.dgBal = { amount: r.amount, sec: dgSecNow(), t: Date.now(), real: true }; saveSettings(); renderBalance(); balNoticed = false; checkLowBalance(); setModePill(cloud ? 'cloud' : 'local');
+    $('dgBalMsg').textContent = manual ? '✅ Saldo actualizado.' : '';
+  } catch (e) {
+    if (!manual) return;
+    $('dgBalMsg').textContent = e.kind === 'perm' ? 'Esta clave no tiene permiso para ver el saldo (hace falta una clave de administrador). Mirá el saldo en la consola de Deepgram y escribilo abajo.'
+      : e.kind === 'cors' ? 'Desde la app no se puede consultar el saldo (el navegador o Deepgram no lo permiten). Mirá el saldo en la consola de Deepgram y escribilo abajo: la app lo va descontando.'
+      : 'No pude consultar el saldo (' + e.message + '). Escribilo a mano abajo.';
+  }
+}
+$('dgBalBtn').onclick = () => consultBalance(true);
+$('dgBalIn').onchange = (e) => { const v = parseFloat(String(e.target.value).replace(',', '.')); if (!(v >= 0)) return; S.dgBal = { amount: v, sec: dgSecNow(), t: Date.now(), real: false }; balNoticed = false; saveSettings(); renderBalance(); checkLowBalance(); setModePill(cloud ? 'cloud' : 'local'); };
+$('btnSettings').onclick = () => { $('settings').hidden = false; checkReady(); renderBalance(); renderGateStat(); };
 $('btnCloseSettings').onclick = () => { $('settings').hidden = true; };
 applySettings();
 
@@ -124,6 +163,8 @@ function lineLabel(l) {
 
 function renderLine(l) {
   if (!lines.includes(l)) return; // frase borrada con "Limpiar pantalla" mientras se procesaba
+  const msp = l.spk && l.spk !== '?' ? speakerById(l.spk) : null;
+  if (msp?.mute && !l.pending && !l.waiting) { lineEls.get(l.id)?.remove(); lineEls.delete(l.id); return; } // voz marcada como "no mostrar"
   let el = lineEls.get(l.id);
   if (!el) {
     el = document.createElement('p');
@@ -172,7 +213,7 @@ function renderChips() {
   $('chips').replaceChildren(...speakers.map((sp) => {
     const b = document.createElement('button');
     b.className = 'chip c' + sp.color + (sp.remote ? ' remote' : '');
-    b.textContent = sp.name;
+    b.textContent = (sp.mute ? '🔇 ' : '') + sp.name;
     b.onclick = () => openSpkMenu(sp.id);
     return b;
   }));
@@ -207,6 +248,7 @@ function openSpkMenu(id) {
   $('smTitle').textContent = sp.name;
   $('smTitle').style.color = `var(--sp${sp.color})`;
   $('smName').value = sp.name;
+  $('smMute').checked = !!sp.mute;
   buildSwatches($('smColors'), sp.color, (i) => {
     sp.color = i; saveSpeakers(); renderChips(); rerenderAll();
     $('smTitle').style.color = `var(--sp${i})`;
@@ -219,6 +261,7 @@ function closeSpkMenu() {
   if (sp && n && n !== sp.name) { sp.name = n; saveSpeakers(); renderChips(); rerenderAll(); saveLog(); }
   $('spkMenu').hidden = true; menuId = null;
 }
+$('smMute').onchange = (e) => { const sp = speakerById(menuId); if (!sp) return; sp.mute = e.target.checked; saveSpeakers(); renderChips(); rerenderAll(); renderGateStat(); };
 $('smOk').onclick = closeSpkMenu;
 $('smRetrain').onclick = () => { const id = menuId; closeSpkMenu(); openEnroll(id); };
 $('smDelete').onclick = () => {
@@ -387,6 +430,7 @@ function onEmbedding(m) {
   if (job?.kind === 'dgEmb') dgEmbPending--;
   updateLive();
   if (!job) return;
+  if (job.kind === 'gate') return onGateEmbedding(job, m.embedding);
   if (job.kind === 'dgEmb') return onDgEmbedding(job, m.embedding);
   if (job.kind === 'enroll') return onEnrollResult({ text: job.text, embedding: m.embedding });
   if (job.kind === 'enrollEmb') { // modo nube: la huella de voz llega aparte
@@ -425,12 +469,21 @@ function onEmbedding(m) {
 let room = null, roomCode = load('tx.room', ''), hostMicOn = true, dgPause = 0, dgFails = 0;
 const remotes = new Map();
 
-function setHostMic(on) {
-  hostMicOn = on;
-  if (seg) seg = new Segmenter({ sampleRate: SAMPLE_RATE }); // evita que quede "detectando voz" colgado
+/* Micrófono de la tablet mientras hay celulares conectados:
+   'near' = solo oye lo que se dice cerca de la tablet (sensibilidad mínima), 'all' = todo, 'off' = nada.
+   Mientras habla un celular, el de la tablet se ignora para no repetir la frase. Sin celulares, escucha todo. */
+let phoneVoiceUntil = 0, nearOpen = false, nearHold = 0, nearPrev = null;
+const nearThrDb = () => -15 - (S.nearSens ?? 17); // sensibilidad 0..40 → umbral -15..-55 dB
+function applyHostMode() {
+  const on = !remotes.size || S.hostMode !== 'off';
+  const changed = on !== hostMicOn; hostMicOn = on;
+  nearOpen = false; nearPrev = null;
+  if (seg && changed) seg = new Segmenter({ sampleRate: SAMPLE_RATE }); // evita que quede "detectando voz" colgado
   if (!on) { $('meter').style.width = '0%'; closeLive(); }
-  $('roomHostMic').checked = on; updateLive();
+  $('roomHostMode').value = S.hostMode; $('nearBox').hidden = !(S.hostMode === 'near');
+  updateLive();
 }
+const setHostMic = (on) => { if (on) applyHostMode(); }; // se conserva el nombre: al cerrar la sala todo vuelve a la normalidad
 function roomUrl() { return new URL('mic.html', location.href).href + '?sala=' + roomCode; }
 
 function renderRoom() {
@@ -442,7 +495,7 @@ function renderRoom() {
   } catch { $('roomQr').textContent = ''; }
   const list = [...remotes.values()];
   $('roomList').replaceChildren(...(list.length ? list.map((r) => { const li = document.createElement('li'); const sp = speakerById(r.spkId); li.textContent = `📱 ${r.name} — conectado`; li.style.color = `var(--sp${sp?.color ?? 0})`; return li; }) : [Object.assign(document.createElement('li'), { textContent: room ? 'Todavía no se conectó ningún celular.' : '' })]));
-  $('roomHostMic').checked = hostMicOn;
+  $('roomHostMode').value = S.hostMode; $('nearBox').hidden = S.hostMode !== 'near'; $('nearSens').value = S.nearSens; $('nearMark').style.left = Math.max(0, Math.min(100, (nearThrDb() + 60) / 45 * 100)) + '%';
   const b = $('btnRoom');
   b.textContent = remotes.size ? `📱 ${remotes.size} conectado${remotes.size > 1 ? 's' : ''}` : '📱 Celulares';
   b.className = 'pill roombtn' + (remotes.size ? ' ok' : room ? '' : '');
@@ -480,14 +533,14 @@ function remoteJoin(pid, name, mode) {
     speakers.push(sp); saveSpeakers(); renderChips();
   }
   remotes.set(pid, { pid, name, spkId: sp.id, mode: mode === 'open' ? 'open' : 'ptt', buf: [], bufN: 0, seg: new Segmenter({ sampleRate: SAMPLE_RATE }), speaking: false });
-  if (remotes.size === 1) setHostMic(false); // la tablet deja de escuchar su propio micrófono para no repetir lo que dicen los celulares
+  applyHostMode(); // la tablet baja su micrófono a "solo voces cercanas" (o lo apaga, según Ajustes) para no repetir lo que dicen los celulares
   addLog(`${name} se conectó como micrófono.`);
   $('roomMsg').textContent = ''; renderRoom(); updateLive();
 }
 function remoteLeave(pid) {
   const r = remotes.get(pid); if (r) flushPtt(r); remotes.delete(pid);
   if (r) addLog(`${r.name} se desconectó.`);
-  if (!remotes.size) setHostMic(true);
+  applyHostMode();
   renderRoom(); updateLive();
 }
 /* Modo "apretar para hablar": el celular manda start/end y todo lo del medio es una frase (no hace falta detectar voz) */
@@ -501,8 +554,8 @@ function flushPtt(r) {
 function remoteCtl(pid, d) {
   const r = remotes.get(pid); if (!r) return;
   if (d.mode) { flushPtt(r); r.mode = d.mode === 'open' ? 'open' : 'ptt'; r.speaking = false; r.seg = new Segmenter({ sampleRate: SAMPLE_RATE }); }
-  if (d.ptt === 'start') { r.buf = []; r.bufN = 0; r.speaking = true; }
-  else if (d.ptt === 'end') { r.speaking = false; flushPtt(r); }
+  if (d.ptt === 'start') { r.buf = []; r.bufN = 0; r.speaking = true; phoneVoiceUntil = Date.now() + 1500; }
+  else if (d.ptt === 'end') { r.speaking = false; phoneVoiceUntil = Date.now() + 1500; flushPtt(r); }
   updateLive();
 }
 function remoteAudio(pid, a) {
@@ -510,12 +563,14 @@ function remoteAudio(pid, a) {
   if (!r || !micWanted) return;
   if (r.mode === 'ptt') {
     if (!r.speaking) return;
+    phoneVoiceUntil = Date.now() + 1500;
     r.buf.push(a); r.bufN += a.length;
     if (r.bufN > SAMPLE_RATE * 25) flushPtt(r); // frases larguísimas: se parten cada 25 s
     return;
   }
   const events = r.seg.push(a);
   r.rms = r.seg.lastRms; const was = r.speaking; r.speaking = r.seg.speaking;
+  if (r.speaking) phoneVoiceUntil = Date.now() + 1500;
   for (const e of events) if (e.type === 'segment') remoteSegment(r, e.audio);
   if (was !== r.speaking) updateLive();
 }
@@ -533,10 +588,10 @@ async function remotePhrase(audio, l, fixed) {
   let text = null;
   try {
     if (S.engine === 'deepgram' && S.cloudKey && navigator.onLine && Date.now() >= dgPause) {
-      try { text = (await transcribePhraseWS({ key: S.cloudKey, audio, keyterms: words() })).text; dgFails = 0; }
+      try { dgAcc += audio.length / SAMPLE_RATE; text = (await transcribePhraseWS({ key: S.cloudKey, audio, keyterms: words() })).text; dgFails = 0; }
       catch (e) { addLog(`Deepgram (celular): ${e.message}. Esa frase la hago en el equipo.`); if (++dgFails >= 2) { dgFails = 0; dgPause = Date.now() + 20000; } }
     } else if (groqWanted() || (S.engine === 'deepgram' && S.groqKey && navigator.onLine && Date.now() >= groqPause)) {
-      try { text = (await transcribeGroq({ key: S.groqKey, audio, model: S.groqModel, words: words() })).text; groqFails = 0; }
+      try { text = (await transcribeGroq({ key: S.groqKey, audio, model: S.groqModel, words: words(), context: recentContext() })).text; groqFails = 0; }
       catch (e) {
         addLog(`Groq (celular): ${e.message}. Esa frase la hago en el equipo.`);
         if (e instanceof GroqError && (e.status === 401 || e.status === 403)) groqPauseFor(3600e3);
@@ -556,7 +611,8 @@ $('btnRoom').onclick = async () => { $('room').hidden = false; renderRoom(); if 
 $('roomClose').onclick = () => { $('room').hidden = true; };
 $('roomStop').onclick = () => { if (!remotes.size || confirm('¿Cerrar la sala? Los celulares dejan de transmitir.')) stopRoom(); };
 $('roomNew').onclick = async () => { const was = !!room; room?.stop(); room = null; remotes.clear(); setHostMic(true); roomCode = newCode(); save('tx.room', roomCode); renderRoom(); if (was || true) { await startRoom(); renderRoom(); } };
-$('roomHostMic').onchange = (e) => setHostMic(e.target.checked);
+$('roomHostMode').onchange = (e) => { S.hostMode = e.target.value; saveSettings(); applyHostMode(); renderRoom(); };
+$('nearSens').oninput = (e) => { S.nearSens = +e.target.value; saveSettings(); renderRoom(); };
 setInterval(() => { if (!$('room').hidden) renderRoom(); }, 4000);
 if (S.roomOn) setTimeout(() => { startRoom().then(renderRoom); }, 1500); // la sala queda abierta entre usos
 
@@ -565,7 +621,7 @@ let ctx = null, stream = null, node = null, seg = null, micOn = false, wake = nu
 let micWanted = true, lastSound = Date.now(), silentWarned = false, starting = false;
 
 let groqBusy = 0;
-const nBusy = () => jobs.size - dgEmbPending + groqBusy;
+const nBusy = () => jobs.size - dgEmbPending - gatePendingN + groqBusy;
 function updateLive() {
   const el = $('live');
   let t = 'Micrófono en pausa', c = 'live';
@@ -675,15 +731,34 @@ setInterval(async () => {
 
 let peakEnv = 0.05, curGain = 1, smoothGain = 1;
 function onAudio(a) {
+  // micrófono de la tablet con celulares conectados: solo lo cercano (se mira el nivel real, antes de amplificar)
+  const now0 = Date.now();
+  let gated = false, preEvents = [];
+  if (remotes.size) {
+    let s2 = 0, n2 = 0; for (let i = 0; i < a.length; i += 4) { s2 += a[i] * a[i]; n2++; }
+    const rdb = 20 * Math.log10(Math.max(Math.sqrt(s2 / Math.max(1, n2)), 1e-5));
+    $('roomMeter').style.width = Math.max(0, Math.min(1, (rdb + 60) / 45)) * 100 + '%';
+    if (rdb > -54) lastSound = now0; // el micrófono funciona, aunque la puerta lo deje en silencio
+    if (now0 < phoneVoiceUntil) { gated = true; nearOpen = false; } // habla un celular: lo de la tablet sería repetido
+    else if (S.hostMode === 'near') {
+      const thr = nearThrDb();
+      if (rdb >= thr) { nearOpen = true; nearHold = now0 + 900; }
+      else if (nearOpen && now0 > nearHold && rdb < thr - 8) nearOpen = false;
+      gated = !nearOpen;
+    }
+    if (gated) { nearPrev = a.slice(); a.fill(0); }
+    else if (nearPrev && S.hostMode === 'near') { const p = nearPrev; nearPrev = null; if (hostMicOn) preEvents = seg.push(p); }
+  }
   // amplificación automática suave: baja de golpe si hay un grito, sube de a poco si hay voz lejana; sin recortes
   let rawPeak = 0;
   for (let i = 0; i < a.length; i += 8) { const v = Math.abs(a[i]); if (v > rawPeak) rawPeak = v; }
   peakEnv = Math.max(rawPeak, peakEnv * 0.985);
   const target = Math.min(Math.max(S.gain, 8), Math.max(1, 0.3 / Math.max(peakEnv, 1e-4)));
+  // (con el micrófono cercano la amplificación sigue igual: lo que decide es el nivel real medido arriba)
   smoothGain = target < smoothGain ? target : Math.min(target, smoothGain * 1.04);
   const g = curGain = smoothGain;
   if (g > 1.05) for (let i = 0; i < a.length; i++) { const v = a[i] * g; a[i] = v > 0.9 ? 0.9 + 0.1 * Math.tanh((v - 0.9) * 10) : v < -0.9 ? -0.9 - 0.1 * Math.tanh((-v - 0.9) * 10) : v; }
-  const events = hostMicOn ? seg.push(a) : [];
+  const events = hostMicOn ? preEvents.concat(seg.push(a)) : [];
   const db = 20 * Math.log10(Math.max(seg.lastRms, 1e-5));
   const lvl = Math.max(0, Math.min(1, (db + 60) / 45)) * 100 + '%'; // -60 dB .. -15 dB
   $('meter').style.width = lvl; $('enMeter').style.width = lvl;
@@ -725,6 +800,11 @@ function onSegment(audio) {
   sendJob(audio, { kind: 'line', lineId: l.id, dur: audio.length / SAMPLE_RATE });
 }
 
+/** Lo último que se dijo (sin el renglón en curso): Whisper lo usa de contexto y acierta más con frases cortas */
+function recentContext() {
+  return lines.filter((x) => x.text && !x.pending && !x.interim).slice(-2).map((x) => x.text).join(' ');
+}
+
 /* Groq: se transcribe cada frase en la nube; si falla o no hay internet, esa misma frase se hace en el equipo */
 function sendEmbedOnly(audio, extra) {
   const id = ++jobSeq;
@@ -743,7 +823,7 @@ async function groqLine(audio, l) {
   const keep = audio.slice();
   groqBusy++; updateLive();
   try {
-    const r = await transcribeGroq({ key: S.groqKey, audio, model: S.groqModel, words: words() });
+    const r = await transcribeGroq({ key: S.groqKey, audio, model: S.groqModel, words: words(), context: recentContext() });
     groqFails = 0; groqNoted = false;
     const text = cleanTranscript(applyCustomWords(r.text, words()));
     if (!text) { removeLine(l.id); return; }
@@ -921,7 +1001,7 @@ function setModePill(state) {
   }
   if (S.engine !== 'deepgram' || !S.cloudKey) { el.textContent = '📴 Local'; el.className = 'pill'; return; }
   if (state !== 'cloud' && state !== 'connecting' && groqWanted()) { el.textContent = '☁ Groq (respaldo)'; el.className = 'pill warn'; return; }
-  if (state === 'cloud') { el.textContent = '☁ En la nube'; el.className = 'pill ok'; }
+  if (state === 'cloud') { const bs = balanceShort(), low = (dgRemaining() ?? 99) <= 15; el.textContent = '☁ Deepgram' + (bs ? ' · ' + bs : ''); el.className = 'pill ' + (low ? 'warn' : 'ok'); }
   else if (state === 'connecting') { el.textContent = '☁ Conectando…'; el.className = 'pill warn'; }
   else { el.textContent = '📴 Local (sin nube)'; el.className = 'pill warn'; }
 }
@@ -1028,7 +1108,47 @@ setInterval(() => {
 /* "Ahorrar crédito": solo se manda audio mientras alguien habla (más 0,8 s antes y 1,5 s después). Si está apagado, se manda todo. */
 let gatePre = [], gatePreN = 0, gateUntil = 0, gateOpen = false;
 function gateReset() { gatePre = []; gatePreN = 0; gateUntil = 0; gateOpen = false; }
+/* ───── Filtro de voz: no se manda a la nube la voz de quien se marcó como "no mostrar" (si la app está muy segura) ───── */
+let voiceGate = null, gatePendingN = 0, gateLogN = 0, gateSkipLast = 0;
+const ignoredSpeakers = () => speakers.filter((s) => s.mute && s.centroid?.length);
+const gateWanted = () => !!(S.skipVoice && cloud && spkReady && worker && ignoredSpeakers().length);
 function cloudFeed(a) {
+  if (!cloud) return;
+  if (!gateWanted()) { if (voiceGate) voiceGate.reset(); cloudFeedPaced(a); return; }
+  voiceGate ||= new VoiceGate({ sampleRate: SAMPLE_RATE });
+  const r = voiceGate.push(a.slice(), seg.speaking);
+  r.out.forEach(cloudFeedPaced);
+  if (r.verify) {
+    const id = ++jobSeq; gatePendingN++;
+    jobs.set(id, { kind: 'gate', token: r.verify.token });
+    worker.postMessage({ type: 'embedOnly', id, audio: r.verify.audio }, [r.verify.audio.buffer]);
+  }
+}
+function onGateEmbedding(job, embedding) {
+  gatePendingN = Math.max(0, gatePendingN - 1);
+  if (!voiceGate || !cloud) return;
+  let target = false;
+  const cs = cands();
+  if (embedding && cs.length) {
+    const emb = Float32Array.from(embedding), cv = centerVec();
+    const r = matchSpeaker(emb, cs, { threshold: Math.min(0.95, S.th + 0.05), margin: 0.05, center: cv });
+    target = r.index >= 0 && r.confident && !!cs[r.index].mute;
+    if (gateLogN < 40) { gateLogN++; addLog(`Filtro de voz: parecido a ${cs[Math.max(0, r.best)]?.name ?? '?'} ${r.score.toFixed(2)} (diferencia ${r.gap.toFixed(2)}) → ${target ? 'no se envía' : 'se envía'}`); }
+  }
+  voiceGate.verdict(job.token, target).out.forEach(cloudFeedPaced);
+  renderGateStat();
+}
+function renderGateStat() {
+  const el = $('gateStat'); if (!el) return;
+  const st = voiceGate?.stats, sec = (S.skipSec || 0) + (st ? (st.skipped - gateSkipLast) / SAMPLE_RATE : 0);
+  const muted = ignoredSpeakers().map((s) => s.name);
+  el.textContent = !muted.length ? 'Primero marcá a alguien como "No mostrar lo que dice" (tocá su nombre arriba).'
+    : `Voces ocultas: ${muted.join(', ')}. Audio que no se mandó a la nube: ${(sec / 60).toFixed(1).replace('.', ',')} min (unos ${usd(sec / 3600 * DG_USD_HOUR)}).` + (st ? ` En esta sesión: ${st.verified} comparaciones, ${st.target} coincidencias, ${st.failOpen} enviadas por demora.` : '');
+}
+setInterval(() => { if (voiceGate) { S.skipSec = (S.skipSec || 0) + (voiceGate.stats.skipped - gateSkipLast) / SAMPLE_RATE; gateSkipLast = voiceGate.stats.skipped; saveSettings(); } renderGateStat(); }, 30000);
+$('skipVoice').onchange = (e) => { S.skipVoice = e.target.checked; saveSettings(); voiceGate?.reset(); renderGateStat(); };
+
+function cloudFeedPaced(a) {
   if (!cloud) return;
   if (!S.saveCredit) { cloudSend(a); return; }
   const now = Date.now();
@@ -1046,6 +1166,7 @@ function cloudFeed(a) {
 function cloudSend(a) {
   // la voz baja o lejana también cuenta, y Deepgram decide qué es voz
   if (!cloud) return;
+  dgAcc += a.length / SAMPLE_RATE;
   const s0 = cloud.samples;
   cloud.send(a);
   if (cloud.samples > s0) { // se guardan los últimos 90 s para poder sacar la huella de voz de cada frase que devuelve la nube
@@ -1116,8 +1237,9 @@ async function connectCloud() {
   connecting = false;
   if (!c || !micOn) { c?.close(); cloudFail++; setModePill('local'); cloudFailNotice(); scheduleReconnect(); return; }
   cloud = c; cloudSess++; dgMap = new Map(); live = null; ring = [];
-  cloudRing = []; cloudRingN = 0; dgStats = new Map(); dgLocked = new Set(); dgEmbPending = 0; cloudFail = 0; gateReset(); lastFinalEnd = 0; lastFinalN = ''; ghost = { n: '', t: 0 };
+  cloudRing = []; cloudRingN = 0; dgStats = new Map(); dgLocked = new Set(); dgEmbPending = 0; cloudFail = 0; gateReset(); voiceGate?.reset(); lastFinalEnd = 0; lastFinalN = ''; ghost = { n: '', t: 0 };
   if (!S.dgOk) { S.dgOk = true; saveSettings(); }
+  if (!consulted) { consulted = true; consultBalance(false); }
   setModePill('cloud'); setNotice('');
   speakers.length && addLog('Nube: las voces de cada persona se vuelven a asociar al hablar o tocando una frase.');
 }
@@ -1181,9 +1303,40 @@ if (/iphone|ipad|ipod/i.test(navigator.userAgent) && !standalone()) {
   showInstall('Para instalarla en el iPhone/iPad: tocá el botón Compartir (el cuadradito con la flecha) y elegí “Agregar a inicio”.', false);
 }
 
+/* ───────────── Donaciones y auspiciantes ───────────── */
+const APP_VERSION = '1.0';
+let sponsorData = null;
+async function loadSponsors() {
+  try { const r = await fetch('sponsors.json', { cache: 'no-cache' }); if (r.ok) sponsorData = await r.json(); } catch {}
+  renderSponsors();
+}
+function sponsorNodes(list) {
+  return list.filter((s) => s && s.logo).map((s) => {
+    const img = Object.assign(document.createElement('img'), { src: s.logo, alt: s.name || 'Auspiciante', loading: 'lazy' });
+    if (!s.url || !/^https?:\/\//.test(s.url)) return img;
+    const a = Object.assign(document.createElement('a'), { href: s.url, target: '_blank', rel: 'noopener sponsored', title: s.name || '' });
+    a.append(img); return a;
+  });
+}
+function renderSponsors() {
+  $('aboutVer').textContent = 'Versión ' + APP_VERSION + '.';
+  const d = sponsorData, list = d?.sponsors || [];
+  const url = d?.donate?.url && /^https?:\/\//.test(d.donate.url) ? d.donate.url : '';
+  $('aboutDonate').hidden = !url; if (url) { $('aboutDonateBtn').href = url; $('aboutDonateText').textContent = d.donate.text || ''; }
+  $('aboutThanks').hidden = !list.length; $('aboutThanks').textContent = d?.thanks || 'Con el apoyo de';
+  $('aboutSponsors').replaceChildren(...sponsorNodes(list));
+  const strip = $('sponsorStrip'); // solo en la pantalla vacía: nunca aparece mientras hay conversación
+  if (strip) {
+    const nodes = sponsorNodes(list);
+    const head = list.length ? Object.assign(document.createElement('span'), { className: 'st', textContent: d?.thanks || 'Con el apoyo de' }) : null;
+    strip.replaceChildren(...(head ? [head] : []), ...nodes);
+    if (url) { const a = Object.assign(document.createElement('a'), { href: url, target: '_blank', rel: 'noopener', textContent: '💙 Apoyar Teleo', className: 'btnlink' }); strip.append(document.createElement('br'), a); }
+  }
+}
+
 /* ───────────── Arranque ───────────── */
 async function init() {
-  renderChips(); updNet(); setModePill('local');
+  renderChips(); updNet(); setModePill('local'); applyHostMode(); loadSponsors();
   try { await navigator.storage?.persist?.(); } catch {}
   if ('serviceWorker' in navigator) {
     try {

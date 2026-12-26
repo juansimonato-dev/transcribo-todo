@@ -333,3 +333,68 @@ export function cleanTranscript(text) {
 export function formatTime(d) {
   return d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
 }
+
+/**
+ * Filtro de voz previo al envío a la nube.
+ * Recibe el audio en trozos junto con "¿hay voz ahora?". Cuando empieza a hablar alguien, retiene unos 0,7 s y pide comparar su voz con la de las
+ * personas que se quieren ignorar. Si coincide con mucha seguridad, no se envía hasta que haga una pausa; si no, o si hay duda, se envía todo.
+ * Ante cualquier problema (demora, error) se envía: perder lo que dice otra persona es peor que gastar saldo.
+ */
+export class VoiceGate {
+  constructor({ sampleRate = 16000, preSec = 0.25, verifySec = 0.7, maxHoldSec = 2.5, tailSec = 0.5, recheckSec = 2.5, windowSec = 1.2 } = {}) {
+    const s = (x) => Math.round(x * sampleRate);
+    this.pre_ = s(preSec); this.verifyN = s(verifySec); this.maxHold = s(maxHoldSec); this.tailN = s(tailSec); this.recheckN = s(recheckSec); this.winMax = s(windowSec);
+    this.stats = { skipped: 0, verified: 0, target: 0, failOpen: 0, tooShort: 0 };
+    this.token = 0;
+    this.reset();
+  }
+  reset() {
+    this.state = 'open'; this.pre = []; this.preN = 0; this.hold = []; this.holdN = 0; this.win = []; this.winN = 0;
+    this.pending = false; this.sinceCheck = 0; this.quiet = 0; this.speechN = 0; this.token++;
+  }
+  static concat(list) { const n = list.reduce((a, c) => a + c.length, 0), o = new Float32Array(n); let p = 0; for (const c of list) { o.set(c, p); p += c.length; } return o; }
+  _win(c) { this.win.push(c); this.winN += c.length; while (this.winN - this.win[0].length >= this.winMax) this.winN -= this.win.shift().length; }
+  _ask(audio) { this.pending = true; this.token++; this.stats.verified++; return { audio, token: this.token }; }
+
+  /** @returns {{out: Float32Array[], verify: ({audio:Float32Array, token:number}|null)}} */
+  push(chunk, speaking) {
+    const n = chunk.length, out = []; let verify = null;
+    this.quiet = speaking ? 0 : this.quiet + n;
+    if (this.state === 'open') {
+      if (speaking) { this.state = 'deciding'; this.hold = [...this.pre, chunk]; this.holdN = this.preN + n; this.pre = []; this.preN = 0; this.pending = false; this.speechN = n; }
+      else { this.pre.push(chunk); this.preN += n; while (this.preN - this.pre[0].length >= this.pre_) { const c = this.pre.shift(); this.preN -= c.length; out.push(c); } }
+    } else if (this.state === 'deciding') {
+      this.hold.push(chunk); this.holdN += n; if (speaking) this.speechN += n;
+      if (!this.pending && this.speechN >= this.verifyN && this.holdN < this.maxHold) verify = this._ask(VoiceGate.concat(this.hold));
+      if (this.holdN >= this.maxHold || (this.quiet >= this.tailN && !this.pending && this.speechN < this.verifyN)) { // demora o frase muy corta: se envía
+        if (this.holdN >= this.maxHold) this.stats.failOpen++; else this.stats.tooShort++;
+        out.push(...this.hold); this.hold = []; this.holdN = 0; this.pending = false; this.token++;
+        this.state = this.quiet >= this.tailN ? 'open' : 'sending'; this.sinceCheck = 0; this.win = []; this.winN = 0;
+      }
+    } else if (this.state === 'sending') {
+      out.push(chunk); this._win(chunk); this.sinceCheck += n;
+      if (this.quiet >= this.tailN) { this.state = 'open'; this.pending = false; this.token++; }
+      else if (!this.pending && this.sinceCheck >= this.recheckN && this.winN >= this.verifyN) { this.sinceCheck = 0; verify = this._ask(VoiceGate.concat(this.win)); }
+    } else if (this.state === 'skipping') {
+      this.stats.skipped += n; this._win(chunk); this.sinceCheck += n;
+      if (this.quiet >= this.tailN) { this.state = 'open'; this.pending = false; this.token++; this.win = []; this.winN = 0; }
+      else if (!this.pending && this.sinceCheck >= this.recheckN && this.winN >= this.verifyN) { this.sinceCheck = 0; verify = this._ask(VoiceGate.concat(this.win)); }
+    }
+    return { out, verify };
+  }
+
+  /** Resultado de la comparación. isTarget = coincide con claridad con una voz a ignorar. */
+  verdict(token, isTarget) {
+    const out = [];
+    if (token !== this.token || !this.pending) return { out };
+    this.pending = false;
+    if (isTarget) this.stats.target++;
+    if (this.state === 'deciding') {
+      if (isTarget) { this.stats.skipped += this.holdN; this.hold = []; this.holdN = 0; this.state = 'skipping'; this.win = []; this.winN = 0; }
+      else { out.push(...this.hold); this.hold = []; this.holdN = 0; this.state = this.quiet >= this.tailN ? 'open' : 'sending'; }
+    } else if (this.state === 'sending') { if (isTarget) { this.state = 'skipping'; this.win = []; this.winN = 0; } }
+    else if (this.state === 'skipping') { if (!isTarget) { out.push(...this.win); this.win = []; this.winN = 0; this.state = 'sending'; } }
+    this.sinceCheck = 0;
+    return { out };
+  }
+}
