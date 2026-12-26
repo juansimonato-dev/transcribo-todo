@@ -224,6 +224,13 @@
   <p id="speed" class="hint"></p>
   <p id="speedLast" class="hint"></p>
 
+  <h3>Copia de seguridad</h3>
+  <p class="hint">Guardá tu configuración y las voces de los interlocutores en un archivo, para pasarlas a otro dispositivo o recuperarlas si se borra la app.</p>
+  <label class="check"><input type="checkbox" id="bkKeys"> Incluir las claves de Deepgram y Groq (el archivo queda sensible: no lo compartas)</label>
+  <div class="row"><button id="bkExport">⬇ Exportar</button><button id="bkImport">⬆ Importar</button></div>
+  <input type="file" id="bkFile" accept=".json,application/json" hidden>
+  <p id="bkMsg" class="hint"></p>
+
   <h3>Sobre Teleo</h3>
   <p class="hint">Teleo es una app gratuita para personas con hipoacusia, hecha por una familia para comunicarse mejor. <span id="aboutVer"></span></p>
   <div id="aboutDonate" hidden><p id="aboutDonateText" class="hint"></p><a id="aboutDonateBtn" class="btnlink" target="_blank" rel="noopener">💙 Apoyar Teleo</a></div>

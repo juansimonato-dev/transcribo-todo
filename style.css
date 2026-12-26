@@ -186,3 +186,4 @@ input[type=checkbox] { width: 26px; height: 26px; margin: 0; }
 .modes button[aria-pressed='true'] { border-color: var(--accent); background: var(--accent); color: #04121f; font-weight: 700; }
 #mcVideo { width: 100%; max-height: 50vh; border-radius: 12px; background: #000; margin: 8px 0; object-fit: cover; }
 .drawer a:not(.btnlink) { color: var(--accent); }
+.remlist .kick { margin-left: 8px; padding: 4px 10px; font-size: 14px; }

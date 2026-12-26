@@ -76,6 +76,7 @@ async function go() {
     };
     if (ctx.state !== 'running') await ctx.resume();
     rm = new RemoteMic({ code, name, mode, opts: peerOptions(q), onState: (s, why) => {
+      if (s === 'kicked') { try { sessionStorage.setItem('tx.kicked', '1'); } catch {} $('mcExit').onclick(); return; }
       if (s !== 'open') stopTalk(true);
       $('mcState').textContent = s === 'open' ? `✅ Conectado a la tablet como ${name}` : s === 'connecting' ? 'Conectando…' : `⚠ ${why || 'sin conexión'}. Reintentando…`;
       $('mcState').className = 'mcstate ' + (s === 'open' ? 'ok' : s === 'lost' ? 'bad' : '');
@@ -88,6 +89,7 @@ async function go() {
 $('mcGo').onclick = go;
 $('mcExit').onclick = () => { stopTalk(true); rm?.stop(); stream?.getTracks().forEach((t) => t.stop()); ctx?.close(); try { wake?.release(); } catch {} location.reload(); };
 paintTalk();
+try { if (sessionStorage.getItem('tx.kicked')) { sessionStorage.removeItem('tx.kicked'); setTimeout(() => err('La tablet te desconectó. Si querés volver, tocá Conectar.'), 100); } } catch {}
 // avisos útiles: audio detenido (pantalla bloqueada) y pantalla encendida
 setInterval(async () => {
   if (!rm) return;

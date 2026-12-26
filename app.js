@@ -494,7 +494,7 @@ function renderRoom() {
     $('roomQr').innerHTML = qr.createSvgTag({ cellSize: 4, margin: 1, scalable: true });
   } catch { $('roomQr').textContent = ''; }
   const list = [...remotes.values()];
-  $('roomList').replaceChildren(...(list.length ? list.map((r) => { const li = document.createElement('li'); const sp = speakerById(r.spkId); li.textContent = `📱 ${r.name} — conectado`; li.style.color = `var(--sp${sp?.color ?? 0})`; return li; }) : [Object.assign(document.createElement('li'), { textContent: room ? 'Todavía no se conectó ningún celular.' : '' })]));
+  $('roomList').replaceChildren(...(list.length ? list.map((r) => { const li = document.createElement('li'); const sp = speakerById(r.spkId); const t = document.createElement('span'); t.textContent = `📱 ${r.name} — conectado `; t.style.color = `var(--sp${sp?.color ?? 0})`; const kb = document.createElement('button'); kb.textContent = 'Desconectar'; kb.className = 'kick'; kb.onclick = () => { if (confirm(`¿Desconectar el celular de ${r.name}?`)) room?.kick(r.pid); }; li.append(t, kb); return li; }) : [Object.assign(document.createElement('li'), { textContent: room ? 'Todavía no se conectó ningún celular.' : '' })]));
   $('roomHostMode').value = S.hostMode; $('nearBox').hidden = S.hostMode !== 'near'; $('nearSens').value = S.nearSens; $('nearMark').style.left = Math.max(0, Math.min(100, (nearThrDb() + 60) / 45 * 100)) + '%';
   const b = $('btnRoom');
   b.textContent = remotes.size ? `📱 ${remotes.size} conectado${remotes.size > 1 ? 's' : ''}` : '📱 Celulares';
@@ -1303,8 +1303,38 @@ if (/iphone|ipad|ipod/i.test(navigator.userAgent) && !standalone()) {
   showInstall('Para instalarla en el iPhone/iPad: tocá el botón Compartir (el cuadradito con la flecha) y elegí “Agregar a inicio”.', false);
 }
 
+/* ───────────── Copia de seguridad ───────────── */
+async function exportBackup() {
+  const s = { ...S }; delete s.roomOn; delete s.dgSec; delete s.dgBal;
+  if (!$('bkKeys').checked) { delete s.cloudKey; delete s.groqKey; }
+  const data = { app: 'teleo', v: 1, fecha: new Date().toISOString(), settings: s, speakers, gmean: gmean ? Array.from(gmean) : null, gn };
+  const name = `teleo-copia-${new Date().toISOString().slice(0, 10)}.json`;
+  const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
+  try { if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file], title: 'Copia de Teleo' }); $('bkMsg').textContent = '✅ Listo.'; return; } } catch (e) { if (e?.name === 'AbortError') return; }
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: name });
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  $('bkMsg').textContent = `✅ Se guardó "${name}" en Descargas.`;
+}
+async function importBackup(file) {
+  try {
+    const d = JSON.parse(await file.text());
+    if (d?.app !== 'teleo' || !d.settings || !Array.isArray(d.speakers)) throw new Error('formato');
+    if (!confirm(`Se van a reemplazar los ajustes y los interlocutores de este dispositivo por los del archivo (${d.speakers.length} ${d.speakers.length === 1 ? 'interlocutor' : 'interlocutores'}). ¿Seguimos?`)) return;
+    const ns = { ...S, ...d.settings }; // si el archivo no trae las claves, se conservan las de este dispositivo
+    ns.roomOn = false; ns.dgSec = S.dgSec; ns.dgBal = S.dgBal;
+    save('tx.settings', ns); save('tx.speakers', d.speakers.slice(0, MAX_SPEAKERS));
+    if (d.gmean) { save('tx.gmean', d.gmean); save('tx.gn', d.gn || 6); }
+    $('bkMsg').textContent = '✅ Copia importada. Reiniciando…'; setTimeout(() => location.reload(), 900);
+  } catch { $('bkMsg').textContent = 'Ese archivo no es una copia de Teleo.'; }
+}
+$('bkExport').onclick = exportBackup;
+$('bkImport').onclick = () => $('bkFile').click();
+$('bkFile').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importBackup(f); };
+
 /* ───────────── Donaciones y auspiciantes ───────────── */
 const APP_VERSION = '1.0';
+/* Dentro de la app de Google Play no se muestran links de donación (la política de pagos de Play lo restringe): solo en la web */
+const IN_PLAY = (() => { try { if (/[?&]play=1/.test(location.search) || document.referrer.startsWith('android-app://')) localStorage.setItem('tx.play', '1'); return localStorage.getItem('tx.play') === '1'; } catch { return false; } })();
 let sponsorData = null;
 async function loadSponsors() {
   try { const r = await fetch('sponsors.json', { cache: 'no-cache' }); if (r.ok) sponsorData = await r.json(); } catch {}
@@ -1321,7 +1351,8 @@ function sponsorNodes(list) {
 function renderSponsors() {
   $('aboutVer').textContent = 'Versión ' + APP_VERSION + '.';
   const d = sponsorData, list = d?.sponsors || [];
-  const url = d?.donate?.url && /^https?:\/\//.test(d.donate.url) ? d.donate.url : '';
+  const url = !IN_PLAY && d?.donate?.url && /^https?:\/\//.test(d.donate.url) ? d.donate.url : '';
+  if (IN_PLAY) document.querySelectorAll('a[href="sitio/index.html"]').forEach((a) => { a.hidden = true; });
   $('aboutDonate').hidden = !url; if (url) { $('aboutDonateBtn').href = url; $('aboutDonateText').textContent = d.donate.text || ''; }
   $('aboutThanks').hidden = !list.length; $('aboutThanks').textContent = d?.thanks || 'Con el apoyo de';
   $('aboutSponsors').replaceChildren(...sponsorNodes(list));

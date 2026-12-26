@@ -65,6 +65,8 @@ export class RemoteHost {
     const bye = () => { if (this.peers.delete(conn.peer)) this.onLeave?.(conn.peer); };
     conn.on('close', bye); conn.on('error', bye);
   }
+  /** Desconecta un celular: se le avisa para que no vuelva a conectarse solo. */
+  kick(pid) { const p = this.peers.get(pid); if (!p) return; try { p.conn.send({ kick: true }); } catch {} this.peers.delete(pid); this.onLeave?.(pid); setTimeout(() => { try { p.conn.close(); } catch {} }, 400); }
   stop() { for (const { conn } of this.peers.values()) try { conn.close(); } catch {} this.peers.clear(); try { this.peer?.destroy(); } catch {} this.peer = null; this.open = false; }
 }
 
@@ -86,6 +88,7 @@ export class RemoteMic {
     const conn = this.peer.connect(peerId(this.code), { reliable: true });
     this.conn = conn;
     conn.on('open', () => { conn.send({ hello: true, name: this.name, mode: this.mode }); this.onState?.('open'); });
+    conn.on('data', (d) => { if (d && d.kick) { this.stopped = true; clearTimeout(this.rt); this.onState?.('kicked'); } });
     conn.on('close', () => this._retry('se cortó la conexión con la tablet'));
     conn.on('error', () => this._retry('se cortó la conexión con la tablet'));
   }

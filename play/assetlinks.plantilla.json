@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "ar.teleo.app",
+    "sha256_cert_fingerprints": ["PEGAR_AQUI_LA_HUELLA_SHA-256_DE_PLAY_CONSOLE"]
+  }
+}]
